@@ -166,18 +166,19 @@ def _first_visible(page, selectors, timeout=0):
 
 
 def _editor_image_count(page):
-    """기본 모드(TinyMCE iframe) 또는 HTML 모드(CodeMirror)에 들어간 사진 수."""
+    """에디터에 들어간 사진 수. HTML 모드(CodeMirror) → TinyMCE 내용 → 편집 iframe 순으로 센다."""
     return page.evaluate(r"""() => {
+        const cnt = v => (v.match(/\[##_Image\|/g) || []).length + (v.match(/<img/g) || []).length;
         const cm = document.querySelector('.CodeMirror');
-        if (cm && cm.CodeMirror && cm.offsetParent !== null) {
-            const v = cm.CodeMirror.getValue();
-            return (v.match(/\[##_Image\|/g) || []).length + (v.match(/<img/g) || []).length;
-        }
-        const fr = document.querySelector('#editor-tistory_ifr');
-        if (fr && fr.contentDocument) {
-            return fr.contentDocument.querySelectorAll('img, figure.imageblock').length;
-        }
-        return 0;
+        if (cm && cm.CodeMirror && cm.offsetParent !== null) return cnt(cm.CodeMirror.getValue());
+        try {
+            if (window.tinymce && tinymce.activeEditor) return cnt(tinymce.activeEditor.getContent() || '');
+        } catch (e) {}
+        let n = 0;
+        document.querySelectorAll('iframe').forEach(fr => {
+            try { n += fr.contentDocument.querySelectorAll('img, figure.imageblock').length; } catch (e) {}
+        });
+        return n;
     }""")
 
 
@@ -203,10 +204,12 @@ def dump_ui(page, why):
         info = page.evaluate(r"""() => {
             const out = [];
             const pick = e => [e.tagName.toLowerCase(), e.id || '', (e.className && e.className.baseVal === undefined ? e.className : '').toString().slice(0, 50),
-                               e.getAttribute('aria-label') || '', e.getAttribute('type') || '',
+                               e.getAttribute('aria-label') || e.getAttribute('title') || '', e.getAttribute('type') || '',
                                e.offsetParent !== null ? 'V' : 'h'].join('|');
             document.querySelectorAll('button, input[type=file], [id*=attach], [id*=editor-mode], [id*=publish], [role=menuitem]')
-                .forEach(e => { if (out.length < 80) out.push(pick(e)); });
+                .forEach(e => { if (out.length < 80 && (e.offsetParent !== null || e.id)) out.push(pick(e)); });
+            document.querySelectorAll('iframe').forEach(f => out.push('iframe|' + (f.id || '') + '|' + (f.className || '')));
+            out.push('tinymce|' + (window.tinymce && tinymce.activeEditor ? tinymce.activeEditor.id : 'none'));
             return out;
         }""")
         print("[UI 구조 %s] 창 크기 %s" % (why, page.viewport_size))
@@ -247,11 +250,15 @@ def _upload_image(page, path):
         raise RuntimeError("사진 첨부 입력칸을 찾지 못함")
     if inp is not True:
         inp.set_input_files(path)
+        print("사진 넣음(입력칸) → 업로드 대기")
+    else:
+        print("사진 넣음(파일 선택 창) → 업로드 대기")
     deadline = time.time() + 90
     while time.time() < deadline:
         if _editor_image_count(page) > before:
             return True
         time.sleep(1)
+    dump_ui(page, "사진 업로드 대기 초과")
     raise RuntimeError("사진 업로드가 끝나지 않음: %s" % os.path.basename(path))
 
 
@@ -261,7 +268,10 @@ def _ensure_html_mode(page):
         return
     _smart_click(page, "#editor-mode-layer-btn-open")
     time.sleep(0.5)
-    _smart_click(page, "#editor-mode-html")   # 확인 창은 dialog 핸들러가 '확인'
+    for sel in ("#editor-mode-html-tistory", "#editor-mode-html"):   # 확인 창은 dialog 핸들러가 '확인'
+        if page.locator(sel).count():
+            _smart_click(page, sel)
+            break
     page.wait_for_selector(".CodeMirror", state="visible", timeout=20000)
     time.sleep(0.5)
 
