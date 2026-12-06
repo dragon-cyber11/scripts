@@ -219,47 +219,76 @@ def dump_ui(page, why):
         print("UI 구조 확인 실패: %s" % type(e).__name__)
 
 
-FILE_INPUTS = ['input#attach-image', 'input[type="file"][accept*="image"]', 'input[type="file"]']
+def _dump_inputs(page):
+    try:
+        info = page.evaluate(r"""() => [...document.querySelectorAll('input[type=file]')].map((e, i) => {
+            let p = e.parentElement, chain = [];
+            for (let k = 0; p && k < 3; k++, p = p.parentElement)
+                chain.push((p.id ? '#' + p.id : '') + (typeof p.className === 'string' ? '.' + p.className.split(' ')[0] : ''));
+            return i + '|id=' + (e.id || '') + '|name=' + (e.name || '') + '|accept=' + (e.accept || '') +
+                   '|multiple=' + e.multiple + '|' + chain.join(' < ');
+        })""")
+        print("[파일 입력칸 %d개]" % len(info))
+        for line in info:
+            print("   " + line)
+    except Exception as e:
+        print("입력칸 확인 실패: %s" % type(e).__name__)
 
 
-def _upload_image(page, path):
-    before = _editor_image_count(page)
-    inp = _first_visible(page, FILE_INPUTS)
-    if inp is None:
-        # 첨부 메뉴를 열어야 입력칸이 생기는 경우. 툴바가 접혀 버튼이 안 보여도 누른다.
-        for sel in ("#attach-layer-btn", 'button[aria-label*="첨부"]'):
-            if page.locator(sel).count() and _smart_click(page, sel):
-                time.sleep(1)
-                break
-        inp = _first_visible(page, FILE_INPUTS, timeout=4000)
-    if inp is None:
-        # 메뉴의 '사진'을 누르면 파일 선택 창이 뜨는 구조
-        for sel in ("#attach-image", '[aria-label*="사진"]', 'text=사진'):
-            if not page.locator(sel).count():
-                continue
-            try:
-                with page.expect_file_chooser(timeout=6000) as fc:
-                    page.locator(sel).first.click(timeout=4000, force=True)
-                fc.value.set_files(path)
-                inp = True
-                break
-            except Exception:
-                continue
-    if inp is None:
-        dump_ui(page, "사진 첨부")
-        raise RuntimeError("사진 첨부 입력칸을 찾지 못함")
-    if inp is not True:
-        inp.set_input_files(path)
-        print("사진 넣음(입력칸) → 업로드 대기")
-    else:
-        print("사진 넣음(파일 선택 창) → 업로드 대기")
-    deadline = time.time() + 90
+def _wait_image(page, before, seconds):
+    deadline = time.time() + seconds
     while time.time() < deadline:
         if _editor_image_count(page) > before:
             return True
         time.sleep(1)
-    dump_ui(page, "사진 업로드 대기 초과")
-    raise RuntimeError("사진 업로드가 끝나지 않음: %s" % os.path.basename(path))
+    return False
+
+
+def _upload_image(page, path):
+    before = _editor_image_count(page)
+    _dump_inputs(page)
+    # 1) 페이지의 파일 입력칸을 하나씩 시도 (사진용 accept 가 있는 것 먼저)
+    inputs = page.locator('input[type="file"]')
+    order = sorted(range(inputs.count()),
+                   key=lambda i: "image" not in (inputs.nth(i).get_attribute("accept") or ""))
+    for i in order:
+        try:
+            inputs.nth(i).set_input_files(path)
+        except Exception:
+            continue
+        print("사진 넣음(입력칸 %d) → 업로드 대기" % i)
+        if _wait_image(page, before, 20):
+            return True
+    # 2) 보이는 툴바 메뉴를 열어 '사진' 항목 → 파일 선택 창
+    for opener in ["#attach-layer-btn"] + ["#mceu_%d-open" % k for k in range(0, 3)]:
+        if not page.locator(opener).count():
+            continue
+        _smart_click(page, opener)
+        time.sleep(1)
+        try:
+            labels = page.evaluate(r"""() => [...document.querySelectorAll(
+                '.mce-menu-item, [role=menuitem], .mce-floatpanel button, .mce-floatpanel li')]
+                .filter(e => e.offsetParent !== null)
+                .map(e => (e.id || '') + ':' + (e.innerText || '').trim().slice(0, 12))""")
+            print("[%s 메뉴] %s" % (opener, " / ".join(labels[:20])))
+        except Exception:
+            pass
+        item = page.locator(".mce-menu-item, [role=menuitem], .mce-floatpanel li, .mce-floatpanel button"
+                            ).filter(has_text=re.compile(r"^\s*사진\s*$"))
+        if not item.count():
+            page.keyboard.press("Escape")
+            continue
+        try:
+            with page.expect_file_chooser(timeout=6000) as fc:
+                item.first.click(timeout=4000)
+            fc.value.set_files(path)
+            print("사진 넣음(%s 메뉴의 사진) → 업로드 대기" % opener)
+            if _wait_image(page, before, 60):
+                return True
+        except Exception as e:
+            print("%s 메뉴로 사진 넣기 실패: %s" % (opener, type(e).__name__))
+    dump_ui(page, "사진 업로드 실패")
+    raise RuntimeError("사진을 에디터에 넣지 못함: %s" % os.path.basename(path))
 
 
 def _ensure_html_mode(page):
