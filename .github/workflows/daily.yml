@@ -1,0 +1,124 @@
+# 실시간 이슈 자동 글쓰기. 하루 15개.
+#   글 내용  : scripts/tistory_autopost.py  (시그널 실검 → Gemini 사실 수집·글쓰기 → 사진)
+#   올리기   : scripts/tistory_upload.py    (크로미움으로 글쓰기 화면 조작)
+#
+# 발행 시각(한국시간): 07:10 부터 1시간 간격 15개 (마지막 21:10). 스크립트의 SLOTS 참고.
+# 20분마다 깨어나서 "올릴 차례인가"만 먼저 보고, 차례일 때만 크로미움을 설치해 올린다.
+# 예약이 밀리면 다음에 깨어날 때 따라잡되, 글 사이 간격은 최소 35분(실제 40분)을 지킨다.
+#
+# [공개 저장소 주의]
+#   블로그 주소·이름은 코드에 적지 않고 시크릿으로 받는다(로그에서도 *** 로 가려짐).
+#   발행 기록과 로그인 상태는 TISTORY_STATE_KEY 로 암호화해서 .state/ 에 저장한다.
+#   미리보기(dry)는 아티팩트로 남기지 않고 텔레그램으로만 보낸다.
+#
+# 시크릿: README.md 참고
+name: Daily
+
+on:
+  schedule:
+    - cron: '5,25,45 * * * *'   # 20분 간격. 정시는 깃허브 예약이 몰려서 피함
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '실행 방식 (dry=미리보기만, now=지금 1개 발행, normal=시각 판단, login=카카오 QR 로그인)'
+        type: choice
+        default: dry
+        options: [dry, now, normal, login]
+      keyword:
+        description: '키워드 직접 지정(선택, 비우면 실시간 검색어에서 고름)'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+env:
+  TISTORY_CATEGORY: 실시간 이슈
+  TISTORY_VISIBILITY: private      # 글 확인 후 public 으로 바꾸기
+  TISTORY_BLOG: ${{ secrets.TISTORY_BLOG }}
+  TISTORY_BLOG_TITLE: ${{ secrets.TISTORY_BLOG_TITLE }}
+  TISTORY_STATE_KEY: ${{ secrets.TISTORY_STATE_KEY }}
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      # 대기열에 오래 있었으면 옛 상태로 시작해 같은 슬롯을 두 번 올릴 수 있다. 최신으로 맞춘다.
+      - name: Sync to latest
+        run: |
+          git fetch origin main
+          git reset --hard origin/main
+
+      - name: Is it time?
+        id: due
+        run: |
+          MODE="${{ github.event.inputs.mode }}"
+          [ -z "$MODE" ] && MODE=normal
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          if [ "$MODE" != "normal" ]; then
+            echo "go=1" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          python3 -m pip install --quiet --break-system-packages cryptography \
+            || python3 -m pip install --quiet cryptography
+          set +e
+          PYTHONPATH=scripts python3 scripts/tistory_autopost.py check
+          RC=$?
+          set -e
+          if [ "$RC" = "0" ]; then echo "go=1" >> "$GITHUB_OUTPUT"; else echo "go=0" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Install fonts, Pillow, Playwright
+        if: steps.due.outputs.go == '1'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q fonts-noto-cjk
+          python3 -m pip install --quiet --break-system-packages pillow playwright cryptography \
+            || python3 -m pip install --quiet pillow playwright cryptography
+          if [ "${{ steps.due.outputs.mode }}" != "dry" ]; then
+            python3 -m playwright install --with-deps chromium
+          fi
+
+      - name: Write and publish
+        if: steps.due.outputs.go == '1'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          TISTORY_STATE: ${{ secrets.TISTORY_STATE }}
+          TISTORY_COOKIE: ${{ secrets.TISTORY_COOKIE }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TISTORY_ALERT_CHAT: ${{ secrets.TISTORY_ALERT_CHAT }}
+          KEYWORD: ${{ github.event.inputs.keyword }}
+        run: |
+          PYTHONPATH=scripts python3 scripts/tistory_autopost.py "${{ steps.due.outputs.mode }}" "$KEYWORD"
+
+      - name: Commit state
+        if: always() && steps.due.outputs.go == '1' && steps.due.outputs.mode != 'dry'
+        run: |
+          [ -f .state/posted.enc ] || [ -f .state/tistory_state.enc ] || exit 0
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          for i in 1 2 3 4 5; do
+            # 둘 다 TISTORY_STATE_KEY 로 암호화돼 있어 키 없이는 못 푼다
+            for f in .state/posted.enc .state/tistory_state.enc; do
+              if [ -f "$f" ]; then git add "$f"; fi
+            done
+            git commit -q -m "state" || true
+            if git push -q; then
+              echo "상태 저장 완료"
+              exit 0
+            fi
+            # rebase 는 상태파일 충돌로 막히므로 안 씀
+            git fetch origin main
+            git reset --mixed origin/main
+            sleep 3
+          done
+          echo "상태 저장 실패 (다음 실행에서 재시도)"

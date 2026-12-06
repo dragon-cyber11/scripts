@@ -1,0 +1,795 @@
+# 티스토리 실시간 이슈 자동 글쓰기
+#
+# [하는 일]
+#   1) 시그널(signal.bz) 실시간 검색어 10개를 받는다. 기존 글들이
+#      "시그널 실시간 검색어 N위" 를 근거로 쓰던 방식을 그대로 따른다.
+#   2) 최근 48시간 안에 쓴 적 없는 키워드를 위에서부터 고른다.
+#   3) Gemini 에게 두 번 묻는다.
+#        - 1차: 구글 검색을 켜고(그라운딩) "이 키워드가 왜 떴는지" 사실만 모은다.
+#        - 2차: 모은 사실만 가지고 기존 글 형식(본문 → 배경 설명 → 마무리)으로 쓴다.
+#      사실 수집과 글쓰기를 나눠야 지어낸 내용이 덜 섞인다. 사실이 부족하거나
+#      다루면 안 되는 키워드(사건 피해자, 미성년자, 자살 등)면 Gemini 가 skip 하고
+#      다음 키워드로 넘어간다.
+#   4) 사진 두 장을 만든다. 둘 다 저작권 걱정 없는 것만 쓴다.
+#        - 대표 이미지: 직접 그린 제목 카드(Pillow). 우리가 만든 그림이라 문제 없음.
+#        - 본문 사진: Pixabay(상업적 이용 가능, 출처 표시 의무 없음)에서
+#          Gemini 가 고른 영어 검색어로 찾는다. PIXABAY_API_KEY 가 없으면 생략.
+#        * 뉴스 사진·구글 이미지·인물 사진은 저작권/초상권 문제가 있어 쓰지 않는다.
+#   5) tistory_upload.py 로 올리고 .state/posted.enc 에 암호화해서 기록한다.
+#
+# [하루 15개를 고르게 나누는 방식]
+#   깃허브 예약은 수십 분씩 밀린다(이 저장소 다른 워크플로 주석 참고). 그래서
+#   "정해진 시각에 정확히 올린다"가 아니라, 20분마다 깨어나서
+#       오늘 지나간 발행 시각 수  >  오늘 올린 글 수   이면 1개를 올린다.
+#   예약이 밀려도 다음에 깨어날 때 따라잡고, 한 번에 1개만 올려서 몰리지 않는다.
+#
+# 사용법:
+#   python3 scripts/tistory_autopost.py          # 정상(시각 판단 후 필요하면 1개 발행)
+#   python3 scripts/tistory_autopost.py dry      # 글+사진만 만들어 out/ 에 저장, 업로드 안 함
+#   python3 scripts/tistory_autopost.py now      # 시각 무시하고 지금 1개 발행
+#   python3 scripts/tistory_autopost.py check    # 올릴 차례면 종료코드 0, 아니면 10
+#   python3 scripts/tistory_autopost.py login    # 카카오 로그인만 해서 상태 저장
+#   python3 scripts/tistory_autopost.py dry "키워드"   # 키워드를 직접 지정해서 미리보기
+#
+# 환경변수:
+#   GEMINI_API_KEY   (필수)
+#   GEMINI_MODEL     (선택) 모델 고정. 없으면 쓸 수 있는 최신 flash 를 고름
+#   PIXABAY_API_KEY  (선택) 본문 사진. 없으면 제목 카드만 들어감
+#   TISTORY_BLOG     (필수) 블로그 주소 앞부분(xxx.tistory.com 의 xxx). 시크릿으로 둬서 로그에서 가려지게
+#   TISTORY_BLOG_TITLE (선택) 블로그 이름. 마무리 문구·대표 이미지에 들어감. 역시 시크릿
+#   TISTORY_CATEGORY (선택) 기본 "실시간 이슈"
+#   TISTORY_VISIBILITY (선택) public / private. 기본 private(처음엔 확인 후 공개 권장)
+#   TISTORY_STATE_KEY + TISTORY_ALERT_CHAT   핸드폰 QR 로그인 방식(tistory_upload.py 참고)
+#   TISTORY_STATE    또는 PC 에서 만든 로그인 쿠키
+#   TISTORY_ALERT_CHAT + TELEGRAM_BOT_TOKEN (선택) 실패 알림 받을 텔레그램 채팅
+import html
+import json
+import os
+import random
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo("Asia/Seoul")
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+
+SIGNAL_URL = "https://api.signal.bz/news/realtime"
+TRENDS_URL = "https://trends.google.com/trending/rss?geo=KR"
+PIXABAY_URL = "https://pixabay.com/api/"
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+# [공개 저장소 주의] 블로그 주소·이름은 코드에 적지 않고 시크릿으로 받는다.
+# 깃허브는 시크릿 값이 로그에 찍히면 *** 로 가려 주므로, 로그로도 블로그가 드러나지 않는다.
+BLOG = os.environ.get("TISTORY_BLOG", "").strip()
+BLOG_TITLE = os.environ.get("TISTORY_BLOG_TITLE", "").strip()
+CATEGORY = os.environ.get("TISTORY_CATEGORY", "실시간 이슈").strip()
+
+# 발행 기록(키워드·제목·주소)은 공개 저장소에 그대로 두면 블로그가 드러나므로
+# TISTORY_STATE_KEY 로 암호화해서 저장한다.
+STATE_PATH = os.path.join(".state", "posted.enc")
+OUT_DIR = "out"
+
+# 하루 발행 시각(한국시간). 07:10 부터 1시간 간격 15개, 마지막 21:10.
+# 정시·30분은 깃허브 예약이 몰리는 시각이라 피했다.
+SLOTS = [(h, 10) for h in range(7, 22)]
+DAILY_MAX = len(SLOTS)
+LATE_HOUR = 23            # 이 시각이 넘으면 밀린 글은 포기(밤늦게 몰아 올리지 않음)
+MIN_GAP_MINUTES = 35      # 글과 글 사이 최소 간격(밀린 글 따라잡을 때도). 20분마다 깨므로 실제 40분
+REPEAT_HOURS = 48         # 같은 키워드는 이 시간 안에 다시 안 씀
+MAX_TRIES = 5             # 한 번 실행에서 skip 되면 다음 키워드로 넘어가는 최대 횟수
+HISTORY_MAX = 600
+
+CARD_FONT_PATHS = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
+    "C:/Windows/Fonts/malgunbd.ttf",
+]
+# 제목 카드 배경색 (위, 아래 그라데이션)
+CARD_PALETTES = [
+    ((20, 33, 61), (52, 84, 140)),
+    ((44, 20, 60), (122, 54, 120)),
+    ((12, 52, 48), (28, 120, 104)),
+    ((60, 24, 20), (150, 64, 40)),
+    ((24, 24, 28), (70, 76, 92)),
+]
+
+
+# ───────────────────────── 공통 ─────────────────────────
+
+def http_get(url, headers=None, timeout=15):
+    h = {"User-Agent": UA}
+    h.update(headers or {})
+    with urllib.request.urlopen(urllib.request.Request(url, headers=h),
+                                timeout=timeout) as r:
+        return r.read()
+
+
+def now_kst():
+    return datetime.now(KST)
+
+
+def norm_kw(s):
+    return re.sub(r"[\s·,.'\"“”‘’]+", "", (s or "")).lower()
+
+
+def _cipher():
+    import tistory_upload
+    c = tistory_upload._cipher()
+    if c is None:
+        raise SystemExit("TISTORY_STATE_KEY 시크릿이 없거나 16자보다 짧음")
+    return c
+
+
+def load_state():
+    try:
+        import base64
+        blob = base64.b64decode(open(STATE_PATH).read().strip())
+        d = json.loads(_cipher().decrypt(blob[:12], blob[12:], None).decode("utf-8"))
+        if isinstance(d, dict):
+            d.setdefault("history", [])
+            d.setdefault("pixabay_used", [])
+            return d
+    except FileNotFoundError:
+        pass
+    except SystemExit:
+        raise
+    except Exception as e:
+        # 빈 기록으로 이어 가면 이미 쓴 키워드를 다시 써서 중복 글이 나간다. 그래서 멈춘다.
+        # 키를 일부러 바꿨다면 .state/posted.enc 를 지우면 새로 시작한다.
+        alert("발행 기록을 풀지 못해 멈춤(TISTORY_STATE_KEY 가 바뀌었나요?). "
+              "일부러 바꿨다면 저장소의 .state/posted.enc 를 지우세요. (%s)" % type(e).__name__)
+        raise SystemExit(4)
+    return {"history": [], "pixabay_used": []}
+
+
+def save_state(state):
+    import base64
+    state["history"] = state["history"][-HISTORY_MAX:]
+    state["pixabay_used"] = state["pixabay_used"][-300:]
+    os.makedirs(".state", exist_ok=True)
+    nonce = os.urandom(12)
+    blob = nonce + _cipher().encrypt(nonce, json.dumps(state, ensure_ascii=False)
+                                     .encode("utf-8"), None)
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(base64.b64encode(blob).decode())
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, STATE_PATH)
+
+
+def posted_today(state, now):
+    today = now.strftime("%Y-%m-%d")
+    return [h for h in state["history"]
+            if h.get("date") == today and h.get("ok")]
+
+
+def slots_due(now):
+    return sum(1 for hh, mm in SLOTS if (now.hour, now.minute) >= (hh, mm))
+
+
+def is_due(state, now):
+    done = len(posted_today(state, now))
+    due = slots_due(now)
+    print("오늘 %d개 발행 / 지금까지 예정 %d개" % (done, due))
+    if done >= DAILY_MAX or done >= due:
+        print("지금은 올릴 차례 아님")
+        return False
+    if now.hour >= LATE_HOUR:
+        print("늦은 시각이라 밀린 글은 건너뜀")
+        return False
+    # 밀린 글을 따라잡을 때도 몰아 올리지 않게 최소 간격을 둔다
+    last_ok = max([h.get("ts", 0) for h in state["history"] if h.get("ok")] or [0])
+    if now.timestamp() - last_ok < MIN_GAP_MINUTES * 60:
+        print("직전 글과 %d분이 안 지나서 쉼" % MIN_GAP_MINUTES)
+        return False
+    # 로그인 실패 뒤에는 3시간 쉰다(20분마다 카카오톡 승인 요청이 가지 않게).
+    # 그 전에 다시 하려면 mode=login 으로 직접 실행하면 된다.
+    if any(h.get("error") == "login" and now.timestamp() - h.get("ts", 0) < 3 * 3600
+           for h in state["history"]):
+        print("최근 3시간 안에 로그인 실패가 있어 쉼 (mode=login 으로 직접 로그인 가능)")
+        return False
+    # 연속 실패로 계속 재시도하지 않게, 최근 실패 직후 20분은 쉼
+    if any(not h.get("ok") and not h.get("skipped")
+           and now.timestamp() - h.get("ts", 0) < 1200 for h in state["history"]):
+        print("20분 안에 실패한 기록이 있어 이번엔 쉼")
+        return False
+    return True
+
+
+def alert(msg):
+    """실패 알림. TISTORY_ALERT_CHAT 이 있을 때만 보낸다.
+    (공개 채널이 아니라 본인 채팅으로만 보내도록 따로 둔다)"""
+    print("[알림] " + msg)
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.environ.get("TISTORY_ALERT_CHAT", "").strip()
+    if not token or not chat:
+        return
+    try:
+        data = urllib.parse.urlencode({"chat_id": chat, "text": msg}).encode()
+        urllib.request.urlopen(
+            "https://api.telegram.org/bot%s/sendMessage" % token, data, timeout=10)
+    except Exception as e:
+        print("텔레그램 알림 실패: %s" % type(e).__name__)
+
+
+# ───────────────────────── 키워드 ─────────────────────────
+
+def fetch_keywords():
+    """[(순위, 키워드, 출처)] 시그널 우선, 실패하면 구글 트렌드."""
+    out = []
+    try:
+        d = json.loads(http_get(SIGNAL_URL).decode("utf-8"))
+        for it in d.get("top10") or []:
+            kw = (it.get("keyword") or "").strip()
+            if kw:
+                out.append((int(it.get("rank") or len(out) + 1), kw, "signal"))
+    except Exception as e:
+        print("시그널 실패: %s" % e)
+    try:
+        x = http_get(TRENDS_URL).decode("utf-8", "replace")
+        titles = re.findall(r"<item>\s*<title>(.*?)</title>", x, re.S)
+        for i, t in enumerate(titles[:20]):
+            out.append((i + 1, html.unescape(t).strip(), "trends"))
+    except Exception as e:
+        print("구글 트렌드 실패: %s" % e)
+    return out
+
+
+# 같은 사건인지 따질 때 무시하는 흔한 낱말(이것만 겹치면 같은 이슈로 보지 않음)
+STOP_WORDS = set("""대통령 대표 의원 장관 위원장 총리 후보 회장 감독 선수 배우 가수
+논란 의혹 발언 사건 사고 결과 발표 공개 오늘 내일 어제 정부 한국 국내 해외 관련
+속보 사태 근황 이유 입장 사과 결정 소식 영상 사진 경기 일정 전망 가능성""".split())
+
+
+def kw_tokens(s):
+    toks = re.findall(r"[0-9A-Za-z가-힣]+", (s or "").lower())
+    return {t for t in toks if len(t) >= 2 and t not in STOP_WORDS}
+
+
+def is_dup(kw, prev_kw):
+    """같은 이슈를 표현만 바꾼 키워드인지.
+    - 띄어쓰기·기호를 뺀 글자가 같거나 한쪽이 다른 쪽을 포함 ("장동혁" / "발언하는 장동혁 대표")
+    - 의미 있는 낱말이 2개 이상 겹침 ("청와대 관저 입주" / "청와대 관저 이전")
+    - 3글자 이상 고유한 낱말 하나가 겹침 ("류효영" / "류효영 결혼")
+    낱말 하나만 겹치는 2글자 경우("관저" 등)는 2차로 Gemini 가 같은 이슈인지 판단한다."""
+    a, b = norm_kw(kw), norm_kw(prev_kw)
+    if not a or not b:
+        return False
+    if a == b or (len(b) >= 3 and b in a) or (len(a) >= 3 and a in b):
+        return True
+    common = kw_tokens(kw) & kw_tokens(prev_kw)
+    return len(common) >= 2 or any(len(t) >= 3 for t in common)
+
+
+def recent_entries(state, now, hours=REPEAT_HOURS):
+    cutoff = (now - timedelta(hours=hours)).timestamp()
+    return [h for h in state["history"] if h.get("ts", 0) >= cutoff]
+
+
+def pick_candidates(keywords, state, now):
+    """최근 48시간 안에 쓴(또는 건너뛴·실패한) 키워드와 같은 이슈는 뺀다.
+    실패한 것도 빼는 이유: 발행 직후 단계에서 실패하면 실제로는 올라갔을 수 있어서
+    다시 쓰면 중복 글이 된다."""
+    prev = [h.get("keyword", "") for h in recent_entries(state, now)]
+    cands = []
+    for rank, kw, src in keywords:
+        if len(norm_kw(kw)) < 2:
+            continue
+        if any(is_dup(kw, p) for p in prev):
+            print("   중복 키워드 제외")
+            continue
+        # 같은 목록 안에서도(시그널과 구글 트렌드가 같은 걸 띄우는 경우) 한 번만
+        if any(is_dup(kw, c[1]) for c in cands):
+            continue
+        cands.append((rank, kw, src))
+    return cands
+
+
+# ───────────────────────── Gemini ─────────────────────────
+
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+_model = None
+
+
+def gem_req(path, body=None, timeout=90):
+    # 키는 URL 이 아니라 헤더로. URL 에 넣으면 오류 로그에 찍힐 수 있다.
+    req = urllib.request.Request(
+        GEMINI_BASE + path,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _ver(name):
+    m = re.search(r"gemini-(\d+)(?:\.(\d+))?", name)
+    return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+
+
+def pick_model():
+    """글쓰기용이라 번역 쪽(flash-lite)과 달리 flash 를 우선한다."""
+    global _model
+    if _model:
+        return _model
+    fixed = os.environ.get("GEMINI_MODEL", "").strip()
+    if fixed:
+        _model = fixed if fixed.startswith("models/") else "models/" + fixed
+        return _model
+    d = gem_req("/models?pageSize=200", timeout=15)
+    names = [m["name"] for m in d.get("models", [])
+             if "generateContent" in (m.get("supportedGenerationMethods") or [])
+             and "gemini" in m.get("name", "") and "flash" in m.get("name", "")
+             and not re.search(r"tts|image|live|audio|embedding|robotics|computer",
+                               m.get("name", ""))]
+    if not names:
+        raise RuntimeError("쓸 수 있는 Gemini flash 모델 없음")
+
+    def rank(n):
+        tier = 1 if "flash-lite" not in n else 0
+        stable = 0 if re.search(r"preview|exp|thinking", n) else 1
+        return (tier, stable, _ver(n))
+    _model = max(names, key=rank)
+    print("Gemini 모델: %s" % _model)
+    return _model
+
+
+def gem_text(d):
+    parts = (((d.get("candidates") or [{}])[0].get("content") or {})
+             .get("parts") or [])
+    return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+
+
+SAFETY = [{"category": c, "threshold": "BLOCK_ONLY_HIGH"} for c in (
+    "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_HATE_SPEECH",
+    "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT")]
+
+
+def gem_call(body, timeout=120, tries=3):
+    last = None
+    for i in range(tries):
+        try:
+            return gem_req("/%s:generateContent" % pick_model(), body, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            last = e
+            detail = e.read().decode("utf-8", "replace")[:300]
+            print("Gemini HTTP %s: %s" % (e.code, detail))
+            if e.code in (429, 500, 502, 503, 504):
+                time.sleep(20 * (i + 1))
+                continue
+            raise
+        except Exception as e:
+            last = e
+            print("Gemini 오류: %s" % e)
+            time.sleep(10)
+    raise RuntimeError("Gemini 실패: %s" % last)
+
+
+def research(keyword, now):
+    """구글 검색 그라운딩으로 사실만 모은다. (사실 메모, 출처 목록)"""
+    prompt = (
+        "오늘은 %s (한국시간)이다. 한국 실시간 검색어에 '%s' 가 올라왔다.\n"
+        "구글 검색으로 확인해서 이 키워드가 지금 왜 화제인지 정리해라.\n"
+        "- 최근 2~3일 안의 보도를 우선한다. 날짜, 인물의 직함, 기관명, 숫자를 정확히 적는다.\n"
+        "- 확인된 사실만 쓴다. 추측, 루머, 확인되지 않은 의혹은 '의혹' 이라고 분명히 표시한다.\n"
+        "- 이어서 키워드(인물·사건·지명 등)의 배경 정보를 정리한다.\n"
+        "- 관련 보도를 찾을 수 없거나 무엇을 가리키는지 애매하면 첫 줄에 NO_INFO 라고만 쓴다.\n"
+        "- 형식: 한국어 메모 형식의 글머리표 목록. 15~30줄."
+        % (now.strftime("%Y년 %m월 %d일 %H시"), keyword))
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192},
+        "safetySettings": SAFETY,
+    }
+    d = gem_call(body)
+    text = gem_text(d)
+    meta = ((d.get("candidates") or [{}])[0].get("groundingMetadata") or {})
+    sources = []
+    for ch in meta.get("groundingChunks") or []:
+        w = ch.get("web") or {}
+        if w.get("title"):
+            sources.append(w["title"])
+    return text, sources
+
+
+WRITE_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "skip": {"type": "BOOLEAN"},
+        "skip_reason": {"type": "STRING"},
+        "title": {"type": "STRING"},
+        "subtitle": {"type": "STRING"},
+        "body": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "background_heading": {"type": "STRING"},
+        "background": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "image_query_en": {"type": "STRING"},
+        "card_title": {"type": "STRING"},
+    },
+    "required": ["skip", "title", "subtitle", "body", "background_heading",
+                 "background", "tags", "image_query_en", "card_title"],
+}
+
+
+def write_post(keyword, rank, facts, now, recent_titles=()):
+    prompt = (
+        "너는 한국 블로그의 '실시간 이슈' 카테고리 글을 쓴다.\n"
+        "실시간 검색어 키워드: %(kw)s (현재 %(rank)s위)\n\n"
+        "[확인된 사실 메모]\n%(facts)s\n\n"
+        "[최근 48시간 안에 이미 쓴 글 제목]\n%(recent)s\n\n"
+        "[규칙]\n"
+        "1. 위 메모에 있는 사실만 쓴다. 메모에 없는 이름·숫자·날짜·발언을 지어내지 않는다.\n"
+        "2. 다음 경우에는 skip=true 로 하고 skip_reason 을 적는다:\n"
+        "   위 '이미 쓴 글' 중 하나와 사실상 같은 사건·이슈를 다룰 때(표현만 다른 경우 포함, skip_reason='중복'),\n"
+        "   메모가 NO_INFO 이거나 사실이 너무 적을 때, 범죄·사고 피해자나 미성년자 개인을 다룰 때,\n"
+        "   자살·성범죄 등 피해자 보호가 필요한 사건이 중심일 때, 확인 안 된 의혹만 있을 때.\n"
+        "3. 문체: 본문과 배경 설명은 뉴스 요약체(~했다, ~밝혔다, ~것으로 보인다).\n"
+        "   중립적으로 쓰고, 특정 인물·정당을 비난하거나 편들지 않는다.\n"
+        "4. title: 검색에 잘 걸리도록 키워드를 앞쪽에 넣은 25~40자 제목. 낚시성 표현 금지.\n"
+        "5. subtitle: 핵심을 한 줄로 요약한 부제(20~40자).\n"
+        "6. body: 지금 화제가 된 이유를 설명하는 문단 4~5개. 문단마다 2~4문장.\n"
+        "   중요한 이름이나 숫자는 **굵게** 표시할 수 있다(문단당 최대 2곳).\n"
+        "7. background_heading: 배경 설명 소제목 (예: '○○의 이력과 영향력', '○○ 사태의 경과').\n"
+        "   background: 키워드의 배경·경과·의미를 설명하는 문단 3~4개.\n"
+        "8. 본문+배경 합쳐서 한글 1,800~2,600자.\n"
+        "9. tags: 검색용 태그 6~8개(키워드, 관련 인물·기관·사건). # 없이.\n"
+        "10. image_query_en: 무료 스톡사진 사이트에서 찾을 영어 검색어 2~3단어.\n"
+        "    실제 인물 이름은 넣지 말고 주제를 나타내는 일반적인 장면으로\n"
+        "    (예: 'parliament building', 'stock market chart', 'hail storm', 'soccer stadium').\n"
+        "11. card_title: 대표 이미지에 크게 넣을 짧은 문구(한글 16자 이내).\n"
+        % {"kw": keyword, "rank": rank, "facts": facts,
+           "recent": "\n".join("- " + t for t in recent_titles) or "(없음)"})
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.7, "maxOutputTokens": 8192,
+            "responseMimeType": "application/json",
+            "responseSchema": WRITE_SCHEMA,
+        },
+        "safetySettings": SAFETY,
+    }
+    text = gem_text(gem_call(body))
+    text = re.sub(r"^```(?:json)?|```$", "", text.strip()).strip()
+    return json.loads(text)
+
+
+# ───────────────────────── 이미지 ─────────────────────────
+
+def find_font():
+    for p in CARD_FONT_PATHS:
+        if os.path.exists(p):
+            return p
+    raise RuntimeError("한글 글꼴이 없음 (fonts-noto-cjk 설치 필요)")
+
+
+def wrap_text(draw, text, font, max_w):
+    """한글은 띄어쓰기 단위로 먼저 자르고, 한 단어가 너무 길면 글자 단위로 자른다."""
+    lines, cur = [], ""
+    for word in text.split():
+        trial = (cur + " " + word).strip()
+        if draw.textlength(trial, font=font) <= max_w:
+            cur = trial
+            continue
+        if cur:
+            lines.append(cur)
+        cur = ""
+        for ch in word:
+            if draw.textlength(cur + ch, font=font) > max_w and cur:
+                lines.append(cur)
+                cur = ch
+            else:
+                cur += ch
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def make_card(path, keyword, card_title, now, rank):
+    """1200x630 대표 이미지. 직접 그리므로 저작권 문제 없음."""
+    from PIL import Image, ImageDraw, ImageFont
+    W, H = 1200, 630
+    top, bot = random.choice(CARD_PALETTES)
+    img = Image.new("RGB", (W, H))
+    px = img.load()
+    for y in range(H):
+        t = y / (H - 1)
+        c = tuple(int(top[i] + (bot[i] - top[i]) * t) for i in range(3))
+        for x in range(W):
+            px[x, y] = c
+    d = ImageDraw.Draw(img)
+    fp = find_font()
+    ttc = fp.endswith(".ttc")
+    f_small = ImageFont.truetype(fp, 34, index=1 if ttc else 0)
+    f_kw = ImageFont.truetype(fp, 40, index=1 if ttc else 0)
+
+    # 왼쪽 위 라벨
+    label = "실시간 이슈"
+    d.rounded_rectangle((70, 64, 70 + d.textlength(label, font=f_small) + 44, 120),
+                        radius=28, fill=(255, 255, 255))
+    d.text((92, 70), label, font=f_small, fill=top)
+
+    # 가운데 큰 제목: 글자 수에 따라 크기 조절
+    text = (card_title or keyword).strip()
+    for size in (96, 84, 72, 62, 54):
+        f_big = ImageFont.truetype(fp, size, index=1 if ttc else 0)
+        lines = wrap_text(d, text, f_big, W - 160)
+        if len(lines) <= 3:
+            break
+    lh = int(size * 1.25)
+    y = (H - lh * len(lines)) // 2 + 10
+    for ln in lines:
+        d.text((80, y), ln, font=f_big, fill=(255, 255, 255))
+        y += lh
+
+    # 아래쪽 키워드·날짜
+    d.line((80, H - 120, W - 80, H - 120), fill=(255, 255, 255), width=2)
+    foot = "#%s" % keyword.replace(" ", "")
+    d.text((80, H - 98), foot[:30], font=f_kw, fill=(230, 236, 245))
+    right = now.strftime("%Y.%m.%d") + (("  ·  " + BLOG_TITLE) if BLOG_TITLE else "")
+    d.text((W - 80 - d.textlength(right, font=f_small), H - 92), right,
+           font=f_small, fill=(210, 218, 230))
+    img.save(path, "PNG", optimize=True)
+    return path
+
+
+def fetch_pixabay(query, state, path):
+    """Pixabay 사진. 콘텐츠 라이선스상 상업적 이용 가능·출처 표시 의무 없음.
+    핫링크는 금지라 반드시 내려받아서 티스토리에 직접 올린다."""
+    key = os.environ.get("PIXABAY_API_KEY", "").strip()
+    if not key or not query:
+        return None
+    qs = urllib.parse.urlencode({
+        "key": key, "q": query[:90], "lang": "en", "image_type": "photo",
+        "orientation": "horizontal", "safesearch": "true", "per_page": 30,
+        "min_width": 1000})
+    try:
+        d = json.loads(http_get(PIXABAY_URL + "?" + qs).decode("utf-8"))
+    except Exception as e:
+        print("Pixabay 검색 실패: %s" % type(e).__name__)
+        return None
+    used = set(state.get("pixabay_used") or [])
+    hits = [h for h in d.get("hits") or [] if h.get("id") not in used]
+    if not hits:
+        # 검색어가 너무 구체적이면 첫 단어만으로 다시
+        first = query.split()[0] if query.split() else ""
+        if first and first != query:
+            return fetch_pixabay(first, state, path)
+        return None
+    h = random.choice(hits[:8])
+    url = h.get("largeImageURL") or h.get("webformatURL")
+    try:
+        data = http_get(url, timeout=30)
+    except Exception as e:
+        print("Pixabay 다운로드 실패: %s" % type(e).__name__)
+        return None
+    with open(path, "wb") as f:
+        f.write(data)
+    state.setdefault("pixabay_used", []).append(h.get("id"))
+    return {"path": path, "user": h.get("user", ""), "page": h.get("pageURL", "")}
+
+
+# ───────────────────────── HTML 조립 ─────────────────────────
+
+def para(text):
+    t = html.escape(text.strip())
+    t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
+    return '<p data-ke-size="size16">%s</p>' % t
+
+
+def related_posts(keyword, tags, state):
+    """같은 블로그의 예전 글 중 관련 있는 것(기존 글의 '이슈 관련 참고 뉴스글' 자리)."""
+    words = {norm_kw(w) for w in [keyword] + list(tags) if len(norm_kw(w)) >= 2}
+    out = []
+    for h in reversed(state["history"]):
+        if not h.get("ok") or not h.get("url") or h.get("visibility") != "public":
+            continue
+        hw = {norm_kw(w) for w in [h.get("keyword", "")] + (h.get("tags") or [])}
+        if words & hw:
+            out.append(h)
+        if len(out) >= 4:
+            break
+    return out
+
+
+def build_html(post, keyword, rank, now, photo, related):
+    """{{IMG_CARD}} / {{IMG_PHOTO}} 자리는 업로드 때 티스토리 이미지로 바뀐다."""
+    p = []
+    p.append("{{IMG_CARD}}")
+    p.append('<blockquote data-ke-style="style2">%s</blockquote>'
+             % html.escape(post["subtitle"]))
+    p += [para(x) for x in post["body"] if x.strip()]
+    if related:
+        p.append('<p data-ke-size="size16"><b>이슈 관련 참고 글</b></p>')
+        for h in related:
+            p.append('<p data-ke-size="size16"><a href="%s">%s</a></p>'
+                     % (html.escape(h["url"]), html.escape(h.get("title", h["url"]))))
+    p.append('<blockquote data-ke-style="style2">%s</blockquote>'
+             % html.escape(post["background_heading"]))
+    p += [para(x) for x in post["background"] if x.strip()]
+    if photo:
+        p.append('<h3 data-ke-size="size23">실시간 이슈 :: %s</h3>' % html.escape(keyword))
+        p.append("{{IMG_PHOTO}}")
+        p.append('<p data-ke-size="size14" style="color:#888">사진: Pixabay'
+                 '%s (설명을 돕기 위한 이미지이며 기사 속 장면과는 관계없습니다)</p>'
+                 % ((" · " + html.escape(photo["user"])) if photo.get("user") else ""))
+    rank_txt = (", 현재 시그널 실시간 검색어에 <b>%s위</b>를 기록하고 있습니다" % rank) \
+        if rank else ""
+    p.append('<p data-ke-size="size16">오늘의 실시간 이슈 키워드 <b>%s</b>에 대한 설명이었습니다. '
+             '<b>%s</b>%s.</p>' % (html.escape(keyword), now.strftime("%Y-%m-%d %H시"), rank_txt))
+    p.append('<p data-ke-size="size16">%s구독하시면 매일 실시간 이슈를 빠르게 받아보실 수 '
+             '있습니다. 감사합니다 :)</p>'
+             % ((html.escape(BLOG_TITLE) + " 블로그를 ") if BLOG_TITLE else ""))
+    return "\n".join(p)
+
+
+def render_preview(html_body, title, images, path):
+    """dry 모드용 미리보기 파일. 자리표시를 실제 그림으로 바꿔서 브라우저로 볼 수 있게."""
+    body = html_body
+    for key, img in images.items():
+        if img:
+            body = body.replace("{{%s}}" % key,
+                                '<p><img src="%s" style="max-width:100%%"></p>'
+                                % os.path.basename(img))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write('<!DOCTYPE html><meta charset="utf-8"><title>%s</title>'
+                '<body style="max-width:760px;margin:40px auto;font-family:sans-serif;'
+                'line-height:1.8"><h1>%s</h1>%s</body>'
+                % (html.escape(title), html.escape(title), body))
+
+
+# ───────────────────────── 메인 ─────────────────────────
+
+def generate(keyword, rank, state, now, stamp):
+    """글 하나 만들기. skip 이면 None."""
+    print("── 키워드 시도 (%s위)" % rank)
+    facts, sources = research(keyword, now)
+    if not facts or facts.lstrip().startswith("NO_INFO"):
+        print("   자료 없음 → 건너뜀")
+        return None
+    print("   사실 메모 %d자, 출처 %d건" % (len(facts), len(sources)))
+    recent_titles = ["%s (키워드: %s)" % (h.get("title", ""), h.get("keyword", ""))
+                     for h in recent_entries(state, now) if h.get("ok")][-40:]
+    post = write_post(keyword, rank, facts, now, recent_titles)
+    if post.get("skip"):
+        print("   Gemini 가 건너뜀")
+        return None
+    body_len = sum(len(x) for x in post["body"] + post["background"])
+    if body_len < 900:
+        print("   본문이 너무 짧음(%d자) → 건너뜀" % body_len)
+        return None
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    card = make_card(os.path.join(OUT_DIR, "%s_card.png" % stamp),
+                     keyword, post.get("card_title"), now, rank)
+    photo = fetch_pixabay(post.get("image_query_en", ""), state,
+                          os.path.join(OUT_DIR, "%s_photo.jpg" % stamp))
+    tags = [t.strip().lstrip("#") for t in post.get("tags") or [] if t.strip()][:10]
+    if keyword.replace(" ", "") not in [t.replace(" ", "") for t in tags]:
+        tags.insert(0, keyword)
+    related = related_posts(keyword, tags, state)
+    body_html = build_html(post, keyword, rank, now, photo, related)
+    return {
+        "keyword": keyword, "rank": rank, "title": post["title"].strip(),
+        "html": body_html, "tags": tags,
+        "images": {"IMG_CARD": card, "IMG_PHOTO": photo["path"] if photo else None},
+        "chars": body_len,
+    }
+
+
+def main():
+    args = sys.argv[1:]
+    mode = args[0] if args else "normal"
+    forced_kw = args[1] if len(args) > 1 else ""
+    now = now_kst()
+    state = load_state()
+
+    if mode == "check":
+        # 워크플로가 무거운 설치(크로미움 등)를 하기 전에 올릴 차례인지만 본다.
+        # 0 = 올릴 차례, 10 = 아님
+        sys.exit(0 if is_due(state, now) else 10)
+
+    if mode == "login":
+        # 핸드폰에서 워크플로를 mode=login 으로 실행 → 텔레그램으로 온 QR 을 카톡으로 스캔
+        import tistory_upload
+        try:
+            tistory_upload.login_only(BLOG)
+        except tistory_upload.LoginExpired as e:
+            alert("티스토리 로그인 실패: %s" % e)
+            sys.exit(2)
+        state["history"] = [h for h in state["history"] if h.get("error") != "login"]
+        save_state(state)
+        tistory_upload.tg_text("✅ 티스토리 로그인 완료. 이제 자동글이 올라갑니다.")
+        return
+
+    if not BLOG and mode != "dry":
+        print("TISTORY_BLOG 시크릿 없음")
+        sys.exit(1)
+
+    if not GEMINI_KEY:
+        print("GEMINI_API_KEY 없음")
+        sys.exit(1)
+
+    if mode == "normal" and not is_due(state, now):
+        return
+
+    if forced_kw:
+        cands = [(0, forced_kw, "manual")]
+    else:
+        cands = pick_candidates(fetch_keywords(), state, now)
+    if not cands:
+        alert("티스토리 자동글: 쓸 수 있는 실시간 키워드가 없음")
+        return
+
+    stamp = now.strftime("%Y%m%d_%H%M")
+    result = None
+    for rank, kw, src in cands[:MAX_TRIES]:
+        try:
+            result = generate(kw, rank if src == "signal" else 0, state, now, stamp)
+        except Exception as e:
+            # 일시 오류(한도·네트워크)일 수 있으니 기록하지 않고 다음 실행 때 다시 시도
+            print("   생성 실패: %s" % e)
+            continue
+        if result:
+            break
+        # 내용상 건너뛴 키워드는 기록해서 48시간 동안 다시 시도하지 않음
+        state["history"].append({"date": now.strftime("%Y-%m-%d"), "ts": now.timestamp(),
+                                 "keyword": kw, "ok": False, "skipped": True})
+    if not result:
+        save_state(state)
+        print("이번 실행에서 쓸 키워드를 찾지 못함")
+        return
+
+    print("글 작성 완료 (%d자)" % result["chars"])
+    if mode == "dry":
+        prev = os.path.join(OUT_DIR, "%s_preview.html" % stamp)
+        render_preview(result["html"], result["title"], result["images"], prev)
+        with open(os.path.join(OUT_DIR, "%s_post.json" % stamp), "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=1)
+        # 공개 저장소라 아티팩트로 남기면 누구나 받을 수 있다. 텔레그램으로만 보낸다.
+        import tistory_upload
+        if not tistory_upload.send_document(prev, "미리보기(dry): 파일을 열면 글이 보입니다"):
+            print("미리보기를 받으려면 TELEGRAM_BOT_TOKEN, TISTORY_ALERT_CHAT 시크릿이 필요")
+        if result["images"].get("IMG_CARD"):
+            tistory_upload.send_screenshot(result["images"]["IMG_CARD"], "대표 이미지")
+        return  # dry 는 상태를 바꾸지 않음
+
+    import tistory_upload
+    visibility = os.environ.get("TISTORY_VISIBILITY", "private").strip() or "private"
+    entry = {"date": now.strftime("%Y-%m-%d"), "ts": now.timestamp(),
+             "keyword": result["keyword"], "title": result["title"],
+             "tags": result["tags"], "visibility": visibility}
+    try:
+        url = tistory_upload.publish(
+            blog=BLOG, title=result["title"], html_body=result["html"],
+            images=result["images"], tags=result["tags"], category=CATEGORY,
+            visibility=visibility)
+        entry.update(ok=True, url=url or "")
+        print("발행 완료")
+    except tistory_upload.LoginExpired as e:
+        # 로그인 문제는 글을 올리기 전에 실패한 것이라 중복 위험이 없다 → 키워드를 막지 않음
+        entry.update(ok=False, error="login", keyword="")
+        alert("티스토리 로그인 실패: %s\n깃허브 Actions 에서 이 워크플로를 "
+              "mode=login 으로 실행하면 다시 로그인합니다." % e)
+        state["history"].append(entry)
+        save_state(state)
+        sys.exit(2)
+    except Exception as e:
+        entry.update(ok=False, error=str(e)[:200])
+        alert("티스토리 발행 실패: %s" % str(e)[:300])
+        state["history"].append(entry)
+        save_state(state)
+        sys.exit(3)
+    state["history"].append(entry)
+    save_state(state)
+
+
+if __name__ == "__main__":
+    main()

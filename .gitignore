@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.state/*.tmp
+
+# 미리보기 결과물, 로그인 쿠키(절대 커밋 금지)
+out/
+tistory_state.json
+tistory_state.b64.txt
