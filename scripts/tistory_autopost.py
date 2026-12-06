@@ -195,6 +195,10 @@ def is_due(state, now):
            for h in state["history"]):
         print("최근 3시간 안에 로그인 실패가 있어 쉼 (mode=login 으로 직접 로그인 가능)")
         return False
+    if any(h.get("error") == "gen" and now.timestamp() - h.get("ts", 0) < 3600
+           for h in state["history"]):
+        print("1시간 안에 글 생성 오류가 있어 쉼")
+        return False
     # 연속 실패로 계속 재시도하지 않게, 최근 실패 직후 20분은 쉼
     if any(not h.get("ok") and not h.get("skipped")
            and now.timestamp() - h.get("ts", 0) < 1200 for h in state["history"]):
@@ -476,7 +480,7 @@ def research_naver(keyword, now):
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192},
         "safetySettings": SAFETY,
     }
-    text = gem_text(gem_call(body, flash_models()[:3]))
+    text = gem_text(gem_call(body, flash_models()[:6]))
     return text, [t for _, t, _, _ in items[:10]]
 
 
@@ -536,7 +540,7 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         },
         "safetySettings": SAFETY,
     }
-    text = gem_text(gem_call(body, flash_models()[:3]))
+    text = gem_text(gem_call(body, flash_models()[:6]))
     text = re.sub(r"^```(?:json)?|```$", "", text.strip()).strip()
     return json.loads(text)
 
@@ -823,7 +827,11 @@ def main():
     if not result:
         save_state(state)
         if errors:
-            # 오류로 못 쓴 것이므로 실패로 끝내서 깃허브가 메일로 알리게 한다
+            # 오류로 못 쓴 것이므로 실패로 끝내서 깃허브가 메일로 알리게 한다.
+            # 기록을 남겨서 1시간은 다시 시도하지 않음(20분마다 실패 메일이 쌓이지 않게)
+            state["history"].append({"date": now.strftime("%Y-%m-%d"), "ts": now.timestamp(),
+                                     "keyword": "", "ok": False, "error": "gen"})
+            save_state(state)
             alert("글 생성 실패: %s" % errors[-1])
             sys.exit(5)
         print("이번 실행에서 쓸 키워드를 찾지 못함(모두 중복이거나 다루기 부적절)")
