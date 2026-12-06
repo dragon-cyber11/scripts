@@ -315,7 +315,7 @@ def _ver(name):
 
 
 def pick_model():
-    """글쓰기용이라 번역 쪽(flash-lite)과 달리 flash 를 우선한다."""
+    """글쓰기 모델: 쓸 수 있는 가장 높은 버전의 Flash (Pro 는 무료 요금제가 없어 제외)."""
     global _model
     if _model:
         return _model
@@ -333,9 +333,10 @@ def pick_model():
         raise RuntimeError("쓸 수 있는 Gemini flash 모델 없음")
 
     def rank(n):
+        # 가장 높은 버전 우선(미리보기 포함), 같은 버전이면 정식판, Lite 는 뒤로
         tier = 1 if "flash-lite" not in n else 0
         stable = 0 if re.search(r"preview|exp|thinking", n) else 1
-        return (tier, stable, _ver(n))
+        return (tier, _ver(n), stable)
     _model = max(names, key=rank)
     print("Gemini 모델: %s" % _model)
     return _model
@@ -352,23 +353,40 @@ SAFETY = [{"category": c, "threshold": "BLOCK_ONLY_HIGH"} for c in (
     "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT")]
 
 
-def gem_call(body, timeout=120, tries=3):
+# 구글 검색(그라운딩)은 무료 요금제에서 Gemini 2.5 Flash/Flash-Lite 만 된다(하루 500회).
+# Gemini 3 이상은 검색이 유료라 무료 키로 부르면 429 가 난다. 그래서 사실 수집은 2.5 Flash,
+# 글쓰기는 쓸 수 있는 가장 높은 버전의 Flash 로 나눈다.
+RESEARCH_MODELS = [m for m in (os.environ.get("GEMINI_RESEARCH_MODEL", "").strip(),
+                               "gemini-2.5-flash", "gemini-2.5-flash-lite") if m]
+FALLBACK_WRITE_MODEL = "gemini-2.5-flash"
+
+
+def _mname(m):
+    return m if m.startswith("models/") else "models/" + m
+
+
+def gem_call(body, models, timeout=120, tries=2):
+    """models 를 순서대로 시도. 한도·권한·없는 모델이면 다음 모델로 넘어간다."""
     last = None
-    for i in range(tries):
-        try:
-            return gem_req("/%s:generateContent" % pick_model(), body, timeout=timeout)
-        except urllib.error.HTTPError as e:
-            last = e
-            detail = e.read().decode("utf-8", "replace")[:300]
-            print("Gemini HTTP %s: %s" % (e.code, detail))
-            if e.code in (429, 500, 502, 503, 504):
-                time.sleep(20 * (i + 1))
-                continue
-            raise
-        except Exception as e:
-            last = e
-            print("Gemini 오류: %s" % e)
-            time.sleep(10)
+    for model in [_mname(m) for m in models]:
+        for i in range(tries):
+            try:
+                return gem_req("/%s:generateContent" % model, body, timeout=timeout)
+            except urllib.error.HTTPError as e:
+                last = e
+                detail = e.read().decode("utf-8", "replace")[:300]
+                print("Gemini HTTP %s (%s): %s" % (e.code, model, detail))
+                if e.code >= 500:
+                    time.sleep(15 * (i + 1))
+                    continue
+                if e.code == 429 and "RESOURCE_EXHAUSTED" not in detail and i + 1 < tries:
+                    time.sleep(30)
+                    continue
+                break   # 400/403/404/한도 소진 → 다음 모델
+            except Exception as e:
+                last = e
+                print("Gemini 오류 (%s): %s" % (model, e))
+                time.sleep(10)
     raise RuntimeError("Gemini 실패: %s" % last)
 
 
@@ -389,7 +407,7 @@ def research(keyword, now):
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192},
         "safetySettings": SAFETY,
     }
-    d = gem_call(body)
+    d = gem_call(body, RESEARCH_MODELS)
     text = gem_text(d)
     meta = ((d.get("candidates") or [{}])[0].get("groundingMetadata") or {})
     sources = []
@@ -456,7 +474,7 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         },
         "safetySettings": SAFETY,
     }
-    text = gem_text(gem_call(body))
+    text = gem_text(gem_call(body, [pick_model(), FALLBACK_WRITE_MODEL]))
     text = re.sub(r"^```(?:json)?|```$", "", text.strip()).strip()
     return json.loads(text)
 
