@@ -80,8 +80,8 @@ OUT_DIR = "out"
 # 정시·30분은 깃허브 예약이 몰리는 시각이라 피했다.
 SLOTS = [(h, 0) for h in range(6, 21)]
 DAILY_MAX = len(SLOTS)
-MIN_CHARS = 1500          # 이보다 짧으면 한 번 늘려 달라고 함(기존 글은 2,500자 안팎)
-TARGET_CHARS = 2000
+MIN_CHARS = 2500          # 이보다 짧으면(자료가 충분할 때만) 한 번 늘려 달라고 함
+TARGET_CHARS = 3500
 MIN_GAP_MINUTES = 35      # 평소 글과 글 사이 최소 간격
 CATCHUP_GAP_MINUTES = 15  # 밀린 글을 자정 전까지 채워야 할 때 줄일 수 있는 최소 간격
 REPEAT_HOURS = 48         # 같은 키워드는 이 시간 안에 다시 안 씀
@@ -421,7 +421,8 @@ RESEARCH_RULES = (
     "- 확인된 사실만 쓴다. 추측, 루머, 확인되지 않은 의혹은 '의혹' 이라고 분명히 표시한다.\n"
     "- 이어서 키워드(인물·사건·지명 등)의 배경 정보를 정리한다.\n"
     "- 관련 보도를 찾을 수 없거나 무엇을 가리키는지 애매하면 첫 줄에 NO_INFO 라고만 쓴다.\n"
-    "- 형식: 한국어 메모 형식의 글머리표 목록. 15~30줄.")
+    "- 숫자, 날짜, 발언(인용), 경과, 각계 반응, 관련 제도·배경, 앞으로의 일정까지 빠짐없이 모은다.\n"
+    "- 형식: 한국어 메모 형식의 글머리표 목록. 자료가 많으면 30~60줄까지 자세히.")
 
 
 def research(keyword, now):
@@ -438,7 +439,7 @@ def research(keyword, now):
         body = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "tools": [{"google_search": {}}],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192},
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 16384},
             "safetySettings": SAFETY,
         }
         try:
@@ -458,8 +459,8 @@ TAVILY_URL = "https://api.tavily.com/search"
 
 def _tavily(query, **opts):
     key = os.environ["TAVILY_API_KEY"].strip()
-    body = {"query": query, "max_results": 8, "search_depth": "basic",
-            "include_answer": False, "include_raw_content": False}
+    body = {"query": query, "max_results": 10, "search_depth": "basic",
+            "include_answer": False, "include_raw_content": True}
     body.update(opts)
     req = urllib.request.Request(TAVILY_URL, data=json.dumps(body).encode("utf-8"),
                                  headers={"Content-Type": "application/json",
@@ -478,11 +479,13 @@ def research_tavily(keyword, now):
         raise RuntimeError("Tavily HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:200]))
     seen, items = set(), []
     for r in res:
-        url, content = r.get("url") or "", (r.get("content") or "").strip()
+        url = r.get("url") or ""
+        content = (r.get("raw_content") or r.get("content") or "").strip()
+        content = re.sub(r"\s+", " ", content)
         if not content or url in seen:
             continue
         seen.add(url)
-        items.append((r.get("published_date") or "", (r.get("title") or "").strip(), content[:900]))
+        items.append((r.get("published_date") or "", (r.get("title") or "").strip(), content[:2500]))
     if len(items) < 2:
         return "NO_INFO", []
     lines = ["[%s] %s\n%s" % (d[:16], t, c) for d, t, c in items[:10]]
@@ -494,7 +497,7 @@ def research_tavily(keyword, now):
                  "\n\n".join(lines)))
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192},
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 16384},
         "safetySettings": SAFETY,
     }
     text = gem_text(gem_call(body, flash_models()[:6]))
@@ -553,7 +556,7 @@ def research_naver(keyword, now):
                  "\n\n".join(lines)))
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192},
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 16384},
         "safetySettings": SAFETY,
     }
     text = gem_text(gem_call(body, flash_models()[:6]))
@@ -574,6 +577,8 @@ WRITE_SCHEMA = {
         "image_query_en": {"type": "STRING"},
         "card_title": {"type": "STRING"},
         "short_keyword": {"type": "STRING"},
+        "faq": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+            "q": {"type": "STRING"}, "a": {"type": "STRING"}}, "required": ["q", "a"]}},
     },
     "required": ["skip", "title", "subtitle", "body", "background_heading",
                  "background", "tags", "image_query_en", "card_title"],
@@ -603,21 +608,25 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "   - '실시간 이슈로 떠올랐다, 이목이 집중된다' 같은 뻔한 마무리 문장을 넣지 않는다.\n"
         "   - 한 문장은 되도록 70자 안팎으로 짧게 끊는다.\n"
         "4. title: 사람들이 눌러 보고 싶어지는 25~40자 제목. 네가 판단해서 가장 잘 읽힐 형태로 짓는다.\n"
-        "   - 검색에 걸리도록 short_keyword(질문 문장 그대로 말고)를 앞쪽에 넣는다.\n"
+        "   - 검색에 걸리도록 short_keyword(질문 문장 그대로 말고)를 맨 앞 15자 안에 넣는다.\n"
         "   - 독자가 가장 궁금해할 핵심(누가·왜·얼마·어떻게 되나)을 드러내거나 궁금증을 남긴다.\n"
         "     구체적인 숫자·발언·결과, '이유', '총정리', '?' 등을 상황에 맞게 쓴다.\n"
         "   - 본문에 없는 내용, 사실과 다른 과장, '충격·경악·결국 터졌다' 같은 낚시 표현은 쓰지 않는다.\n"
         "5. subtitle: 핵심을 한 줄로 요약한 부제(20~40자).\n"
-        "6. body: 지금 화제가 된 이유를 설명하는 문단 4~5개. 문단마다 2~4문장.\n"
+        "6. body: 지금 화제가 된 이유를 설명하는 문단 5~8개. 문단마다 3~5문장.\n"
+        "   첫 문단 첫 문장에 short_keyword 를 넣고 '무슨 일인지'를 한 문장으로 답한다\n"
+        "   (검색 결과 미리보기에 이 문장이 나온다).\n"
         "   중요한 이름이나 숫자는 **굵게** 표시할 수 있다(문단당 최대 2곳).\n"
         "7. background_heading: 배경 설명 소제목 (예: '○○의 이력과 영향력', '○○ 사태의 경과').\n"
-        "   background: 키워드의 배경·경과·의미를 설명하는 문단 3~4개.\n"
+        "   background: 키워드의 배경·경과·의미를 설명하는 문단 4~6개.\n"
         "   body 에서 이미 한 이야기를 이어 쓰지 말고, 그 일이 있기까지의 과정·인물·제도 등\n"
         "   읽는 사람이 알면 좋은 배경을 쓴다. 소제목도 그 내용에 맞게 짓는다.\n"
-        "8. 본문+배경 합쳐서 한글 1,800~2,600자. 단, 메모의 사실이 적으면 억지로 늘리지 말고\n"
+        "8. 길이: 메모에 있는 사실을 최대한 빠짐없이 자세히 풀어서 본문+배경 합쳐 한글 3,000~5,000자.\n"
+        "   메모가 길면 길게 쓴다. 단, 메모의 사실이 적으면 억지로 늘리지 말고\n"
         "   짧게 쓴다. 분량을 채우려고 메모에 없는 추측('~했던 것으로 전해진다',\n"
         "   '~할 것으로 기대된다', 인물의 성격·관계에 대한 짐작)을 쓰지 않는다.\n"
-        "9. tags: 검색용 태그 6~8개(키워드, 관련 인물·기관·사건). # 없이.\n"
+        "9. tags: 검색용 태그 8~10개. short_keyword, 사람들이 함께 검색할 만한 말(인물·기관·사건명,\n"
+        "   '○○ 이유', '○○ 나이', '○○ 일정' 같은 연관 검색어)을 넣는다. # 없이.\n"
         "10. image_query_en: 무료 스톡사진 사이트에서 찾을 영어 검색어 2~3단어.\n"
         "    실제 인물 이름은 넣지 말고 주제를 나타내는 일반적인 장면으로\n"
         "    (예: 'parliament building', 'stock market chart', 'hail storm', 'soccer stadium').\n"
@@ -625,24 +634,28 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "12. short_keyword: 이 이슈를 사람들이 검색창에 칠 법한 짧은 검색어(2~12자, 명사형).\n"
         "    위 키워드가 이미 짧은 검색어면 그대로 쓴다. 질문·요청 문장('~알려줘')이면\n"
         "    핵심만 남긴다(예: '솔리다임 공장 철회').\n"
+        "13. faq: 이 이슈를 검색하는 사람이 궁금해할 질문 3~4개와 답(q, a). 질문은 검색창에 치는\n"
+        "    말투로('○○ 왜 ~했나?', '○○ 언제?'), 답은 메모의 사실로 2~3문장. 본문과 같은 문장 복붙 금지.\n"
+        "14. 검색 노출(SEO): short_keyword 와 연관 검색어를 본문·배경·소제목에 자연스럽게 여러 번\n"
+        "    넣는다(한 문단에 억지로 몰아넣지 않는다). 사람 이름·기관명은 정식 명칭으로 쓴다.\n"
         % {"kw": keyword, "rank": rank, "facts": facts,
            "recent": "\n".join("- " + t for t in recent_titles) or "(없음)"})
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.7, "maxOutputTokens": 8192,
+            "temperature": 0.7, "maxOutputTokens": 16384,
             "responseMimeType": "application/json",
             "responseSchema": WRITE_SCHEMA,
         },
         "safetySettings": SAFETY,
     }
     def ask(b):
-        t = gem_text(gem_call(b, flash_models()[:6]))
+        t = gem_text(gem_call(b, flash_models()[:6], timeout=240))
         return t, json.loads(re.sub(r"^```(?:json)?|```$", "", t.strip()).strip())
 
     text, post = ask(body)
     n = sum(len(x) for x in (post.get("body") or []) + (post.get("background") or []))
-    if not post.get("skip") and n < MIN_CHARS and len(facts) >= 900:
+    if not post.get("skip") and n < MIN_CHARS and len(facts) >= 1500:
         # 짧게 나오면 한 번만 늘려 달라고 한다(메모에 있는 사실 안에서)
         print("   본문 %d자 → 늘려서 다시 요청" % n)
         more = json.loads(json.dumps(body))
@@ -690,7 +703,7 @@ def polish(post, body, facts):
         "properties": {k: WRITE_SCHEMA["properties"][k] for k in POLISH_FIELDS},
         "required": list(POLISH_FIELDS)})
     try:
-        t = gem_text(gem_call(req, flash_models()[:6]))
+        t = gem_text(gem_call(req, flash_models()[:6], timeout=240))
         new = json.loads(re.sub(r"^```(?:json)?|```$", "", t.strip()).strip())
         if all(new.get(k) for k in POLISH_FIELDS) and size(new) >= max(900, size(post) * 0.7):
             print("   다듬기 완료 (%d자 → %d자)" % (size(post), size(new)))
@@ -854,6 +867,12 @@ def build_html(post, keyword, rank, now, photo, related):
     p.append('<blockquote data-ke-style="style2">%s</blockquote>'
              % html.escape(post["background_heading"]))
     p += [para(x) for x in post["background"] if x.strip()]
+    faq = [f for f in (post.get("faq") or []) if (f.get("q") or "").strip() and (f.get("a") or "").strip()]
+    if faq:
+        p.append('<h3 data-ke-size="size23">%s 자주 묻는 질문</h3>' % html.escape(keyword))
+        for f in faq[:4]:
+            p.append('<p data-ke-size="size16"><b>Q. %s</b></p>' % html.escape(f["q"].strip()))
+            p.append(para("A. " + f["a"]))
     if photo:
         p.append('<h3 data-ke-size="size23">실시간 이슈 :: %s</h3>' % html.escape(keyword))
         p.append("{{IMG_PHOTO}}")
