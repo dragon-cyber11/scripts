@@ -570,6 +570,7 @@ WRITE_SCHEMA = {
         "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
         "image_query_en": {"type": "STRING"},
         "card_title": {"type": "STRING"},
+        "short_keyword": {"type": "STRING"},
     },
     "required": ["skip", "title", "subtitle", "body", "background_heading",
                  "background", "tags", "image_query_en", "card_title"],
@@ -590,18 +591,31 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "   자살·성범죄 등 피해자 보호가 필요한 사건이 중심일 때, 확인 안 된 의혹만 있을 때.\n"
         "3. 문체: 본문과 배경 설명은 뉴스 요약체(~했다, ~밝혔다, ~것으로 보인다).\n"
         "   중립적으로 쓰고, 특정 인물·정당을 비난하거나 편들지 않는다.\n"
+        "   사람이 쓴 것처럼 자연스럽게 읽혀야 한다:\n"
+        "   - 문단과 문단이 흐름대로 이어지게 쓴다(무슨 일 → 왜 → 반응 → 앞으로).\n"
+        "   - 같은 사실·같은 말을 다른 문단에서 되풀이하지 않는다.\n"
+        "   - '무려, 대대적으로, 치명적인, 막대한, 적지 않은 파장' 같은 과장된 꾸밈말과\n"
+        "     '~를 통하여, ~에 있어서, ~측은' 같은 번역투, 한 문장에 수식어 몰아넣기를 피한다.\n"
+        "   - '그러나/하지만/반면' 같은 접속어를 문단 첫머리에 연달아 쓰지 않는다.\n"
+        "   - '실시간 이슈로 떠올랐다, 이목이 집중된다' 같은 뻔한 마무리 문장을 넣지 않는다.\n"
+        "   - 한 문장은 되도록 70자 안팎으로 짧게 끊는다.\n"
         "4. title: 검색에 잘 걸리도록 키워드를 앞쪽에 넣은 25~40자 제목. 낚시성 표현 금지.\n"
         "5. subtitle: 핵심을 한 줄로 요약한 부제(20~40자).\n"
         "6. body: 지금 화제가 된 이유를 설명하는 문단 4~5개. 문단마다 2~4문장.\n"
         "   중요한 이름이나 숫자는 **굵게** 표시할 수 있다(문단당 최대 2곳).\n"
         "7. background_heading: 배경 설명 소제목 (예: '○○의 이력과 영향력', '○○ 사태의 경과').\n"
         "   background: 키워드의 배경·경과·의미를 설명하는 문단 3~4개.\n"
+        "   body 에서 이미 한 이야기를 이어 쓰지 말고, 그 일이 있기까지의 과정·인물·제도 등\n"
+        "   읽는 사람이 알면 좋은 배경을 쓴다. 소제목도 그 내용에 맞게 짓는다.\n"
         "8. 본문+배경 합쳐서 한글 1,800~2,600자.\n"
         "9. tags: 검색용 태그 6~8개(키워드, 관련 인물·기관·사건). # 없이.\n"
         "10. image_query_en: 무료 스톡사진 사이트에서 찾을 영어 검색어 2~3단어.\n"
         "    실제 인물 이름은 넣지 말고 주제를 나타내는 일반적인 장면으로\n"
         "    (예: 'parliament building', 'stock market chart', 'hail storm', 'soccer stadium').\n"
         "11. card_title: 대표 이미지에 크게 넣을 짧은 문구(한글 16자 이내).\n"
+        "12. short_keyword: 이 이슈를 사람들이 검색창에 칠 법한 짧은 검색어(2~12자, 명사형).\n"
+        "    위 키워드가 이미 짧은 검색어면 그대로 쓴다. 질문·요청 문장('~알려줘')이면\n"
+        "    핵심만 남긴다(예: '솔리다임 공장 철회').\n"
         % {"kw": keyword, "rank": rank, "facts": facts,
            "recent": "\n".join("- " + t for t in recent_titles) or "(없음)"})
     body = {
@@ -627,7 +641,8 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
             {"role": "model", "parts": [{"text": text}]},
             {"role": "user", "parts": [{"text":
                 "본문(body)과 배경(background)을 합쳐 한글 %d자 이상이 되도록 늘려라. "
-                "문단을 더 나누고 메모의 사실을 더 자세히 풀어 쓰되, 메모에 없는 사실은 "
+                "메모에 있는데 아직 안 쓴 사실(숫자, 날짜, 발언, 경과, 관련 제도)을 더해서 "
+                "늘리고, 같은 말을 반복하거나 꾸밈말을 붙여서 늘리지 마라. 메모에 없는 사실은 "
                 "추가하지 마라. 같은 JSON 형식으로 전체를 다시 출력해라." % TARGET_CHARS}]}]
         try:
             _, post2 = ask(more)
@@ -636,6 +651,43 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
                 post = post2
         except Exception as e:
             print("   늘리기 실패, 처음 글 사용: %s" % type(e).__name__)
+    if not post.get("skip"):
+        post = polish(post, body)
+    return post
+
+
+POLISH_FIELDS = ("title", "subtitle", "body", "background_heading", "background")
+
+
+def polish(post, body):
+    """다 쓴 글을 한 번 더 읽고 어색한 연결·반복·번역투만 고친다. 사실과 길이는 그대로."""
+    def size(p):
+        return sum(len(x) for x in (p.get("body") or []) + (p.get("background") or []))
+    draft = {k: post.get(k) for k in POLISH_FIELDS}
+    req = json.loads(json.dumps(body))
+    req["contents"] = [{"role": "user", "parts": [{"text":
+        "아래는 블로그에 올릴 뉴스 정리 글(JSON)이다. 편집자로서 문장만 다듬어라.\n"
+        "- 문단 사이 연결이 어색한 곳, 앞 문장과 뒤 문장이 매끄럽게 이어지지 않는 곳을 고친다.\n"
+        "- 같은 내용을 되풀이한 문장은 하나로 합치거나 뺀다.\n"
+        "- 과장된 꾸밈말, 번역투, 지나치게 긴 문장, 어색한 단어 선택을 자연스러운 한국어로 고친다.\n"
+        "- 사실(이름, 숫자, 날짜, 발언 내용)은 바꾸거나 더하지 않는다.\n"
+        "- 전체 길이는 원래와 비슷하게 유지한다(10%% 넘게 줄이지 않는다).\n"
+        "- 같은 키를 가진 JSON 으로만 출력한다.\n\n%s"
+        % json.dumps(draft, ensure_ascii=False)}]}]
+    req["generationConfig"] = dict(body["generationConfig"], temperature=0.4,
+                                   responseSchema={
+        "type": "OBJECT",
+        "properties": {k: WRITE_SCHEMA["properties"][k] for k in POLISH_FIELDS},
+        "required": list(POLISH_FIELDS)})
+    try:
+        t = gem_text(gem_call(req, flash_models()[:6]))
+        new = json.loads(re.sub(r"^```(?:json)?|```$", "", t.strip()).strip())
+        if all(new.get(k) for k in POLISH_FIELDS) and size(new) >= size(post) * 0.85:
+            print("   다듬기 완료 (%d자 → %d자)" % (size(post), size(new)))
+            return dict(post, **{k: new[k] for k in POLISH_FIELDS})
+        print("   다듬기 결과가 짧아 원래 글 사용")
+    except Exception as e:
+        print("   다듬기 실패, 원래 글 사용: %s" % type(e).__name__)
     return post
 
 
@@ -825,6 +877,24 @@ def render_preview(html_body, title, images, path):
 
 # ───────────────────────── 메인 ─────────────────────────
 
+ASK_ENDINGS = ("알려줘", "알려 줘", "해줘", "해 줘", "뭐야", "뭔가요", "인가요", "는지", "?")
+
+
+def display_keyword(keyword, short):
+    """시그널 검색어가 '…이유와 최신 소식 알려줘' 같은 질문 문장이면
+    글 안에서는 짧은 검색어로 바꿔 쓴다(그대로 넣으면 문장이 어색해짐)."""
+    kw = keyword.strip()
+    short = (short or "").strip().strip("'\"")
+    asky = kw.endswith(ASK_ENDINGS) or len(kw) > 20
+    if asky and 2 <= len(short) <= 20:
+        return short
+    if asky:
+        kw = re.sub(r"\s*(에 대해|에 대한|관련)?\s*(최신\s*)?(소식|이유|내용|정리)?\s*(와|과|및)?\s*"
+                    r"(최신\s*)?(소식|이유|내용)?\s*(" + "|".join(map(re.escape, ASK_ENDINGS)) + r")$",
+                    "", kw).strip() or kw
+    return kw
+
+
 def generate(keyword, rank, state, now, stamp):
     """글 하나 만들기. skip 이면 None."""
     print("── 키워드 시도 (%s위)" % rank)
@@ -839,6 +909,7 @@ def generate(keyword, rank, state, now, stamp):
     if post.get("skip"):
         print("   Gemini 가 건너뜀")
         return None
+    show_kw = display_keyword(keyword, post.get("short_keyword"))
     body_len = sum(len(x) for x in post["body"] + post["background"])
     if body_len < 900:
         print("   본문이 너무 짧음(%d자) → 건너뜀" % body_len)
@@ -846,14 +917,14 @@ def generate(keyword, rank, state, now, stamp):
 
     os.makedirs(OUT_DIR, exist_ok=True)
     card = make_card(os.path.join(OUT_DIR, "%s_card.png" % stamp),
-                     keyword, post.get("card_title"), now, rank)
+                     show_kw, post.get("card_title"), now, rank)
     photo = fetch_pixabay(post.get("image_query_en", ""), state,
                           os.path.join(OUT_DIR, "%s_photo.jpg" % stamp))
     tags = [t.strip().lstrip("#") for t in post.get("tags") or [] if t.strip()][:10]
-    if keyword.replace(" ", "") not in [t.replace(" ", "") for t in tags]:
-        tags.insert(0, keyword)
-    related = related_posts(keyword, tags, state)
-    body_html = build_html(post, keyword, rank, now, photo, related)
+    if show_kw.replace(" ", "") not in [t.replace(" ", "") for t in tags]:
+        tags.insert(0, show_kw)
+    related = related_posts(show_kw, tags, state)
+    body_html = build_html(post, show_kw, rank, now, photo, related)
     return {
         "keyword": keyword, "rank": rank, "title": post["title"].strip(),
         "html": body_html, "tags": tags,
