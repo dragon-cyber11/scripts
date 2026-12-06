@@ -45,6 +45,10 @@ class LoginExpired(Exception):
     pass
 
 
+class EmptyPost(Exception):
+    """글은 발행됐는데 본문이 비어 있음. 자동 발행을 멈춰야 한다."""
+
+
 STATE_ENC = os.path.join(".state", "tistory_state.enc")
 
 
@@ -292,6 +296,37 @@ def _upload_image(page, path):
     raise RuntimeError("사진을 에디터에 넣지 못함: %s" % os.path.basename(path))
 
 
+def _editor_content(page):
+    """지금 편집기에 들어 있는 내용(HTML 모드면 CodeMirror, 아니면 TinyMCE)."""
+    return page.evaluate(r"""() => {
+        const cm = document.querySelector('.CodeMirror');
+        if (cm && cm.CodeMirror && cm.offsetParent !== null) return cm.CodeMirror.getValue();
+        if (window.tinymce && tinymce.activeEditor) return tinymce.activeEditor.getContent() || '';
+        return '';
+    }""") or ""
+
+
+def _plain(t):
+    import html as _h
+    return re.sub(r"\s+", "", _h.unescape(re.sub(r"<[^>]+>", " ", t or "")))
+
+
+def _probe_text(html_body):
+    """본문이 들어갔는지 확인할 문장 조각: 첫 본문 문단의 앞부분."""
+    for m in re.finditer(r'<p data-ke-size="size16">(.*?)</p>', html_body, re.S):
+        t = _plain(m.group(1))
+        if len(t) >= 12:
+            return t[:12]
+    return _plain(html_body)[:12]
+
+
+def _content_ok(page, probe, n_images):
+    src = _editor_content(page)
+    has_text = probe in _plain(src)
+    imgs = len(IMG_TOKEN_RE.findall(src)) + len(re.findall(r"<img", src))
+    return has_text and imgs >= n_images
+
+
 def _ensure_html_mode(page):
     cm = page.locator(".CodeMirror")
     if cm.count() and cm.first.is_visible():
@@ -412,9 +447,10 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
                 _upload_image(page, os.path.abspath(images[k]))
                 time.sleep(1)
 
-            # 2) HTML 모드에서 본문 통째로 교체
-            _ensure_html_mode(page)
-            src = page.evaluate("document.querySelector('.CodeMirror').CodeMirror.getValue()")
+            # 2) 본문 넣기. 편집기(TinyMCE)에 직접 넣는다.
+            #    [실측 2026-12] HTML 모드의 CodeMirror 에 setValue 한 본문은 저장에 반영되지 않아
+            #    사진만 있는 빈 글이 발행됐다. 그래서 편집기 API 로 넣고, 안 되면 HTML 모드로.
+            src = _editor_content(page)
             tokens = IMG_TOKEN_RE.findall(src) or IMG_TAG_RE.findall(src)
             if len(tokens) < len(order):
                 raise RuntimeError("에디터에서 사진 코드를 %d개만 찾음(필요 %d)"
@@ -424,16 +460,34 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
                 final = final.replace("{{%s}}" % k, tok if tok.startswith("<")
                                       else "<p>%s</p>" % tok)
             final = re.sub(r"\{\{IMG_[A-Z]+\}\}", "", final)
-            page.evaluate("v => document.querySelector('.CodeMirror').CodeMirror.setValue(v)",
-                          final)
-            time.sleep(1)
+            probe = _probe_text(html_body)
+            ok = False
+            if page.evaluate("() => !!(window.tinymce && tinymce.activeEditor)"):
+                page.evaluate("""v => { const ed = tinymce.activeEditor;
+                    ed.setContent(v); ed.undoManager && ed.undoManager.add();
+                    ed.setDirty && ed.setDirty(true); ed.fire('change'); ed.fire('input');
+                    ed.save && ed.save(); }""", final)
+                time.sleep(1)
+                ok = _content_ok(page, probe, len(order))
+                print("본문 넣기(편집기): %s" % ("확인됨" if ok else "반영 안 됨"))
+            if not ok:
+                _ensure_html_mode(page)
+                page.evaluate("""v => { const cm = document.querySelector('.CodeMirror').CodeMirror;
+                    cm.setValue(v); cm.save && cm.save(); }""", final)
+                time.sleep(1)
+                ok = _content_ok(page, probe, len(order))
+                print("본문 넣기(HTML 모드): %s" % ("확인됨" if ok else "반영 안 됨"))
+            if not ok:
+                raise RuntimeError("본문이 편집기에 들어가지 않음 → 빈 글 발행을 막기 위해 중단")
 
             # 3) 제목·카테고리·태그
             page.fill("#post-title-inp", title)
             _set_category(page, category)
             _set_tags(page, tags)
 
-            # 4) 완료 → 공개 설정 → 발행
+            # 4) 발행 직전에 한 번 더 확인(빈 글 방지) → 완료 → 공개 설정 → 발행
+            if not _content_ok(page, probe, len(order)):
+                raise RuntimeError("발행 직전 확인에서 본문이 비어 있음 → 중단")
             _smart_click(page, "#publish-layer-btn")
             time.sleep(1.5)
             vid = VIS_IDS.get(visibility, "open0")
@@ -448,8 +502,20 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             time.sleep(2)
             url = _find_post_url(page, blog)
             save_state_dict(ctx.storage_state())   # 갱신된 쿠키를 이어 쓰도록 저장
+            # 발행된 글을 열어 본문이 실제로 들어갔는지 확인
+            if url and visibility == "public":
+                try:
+                    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                    time.sleep(2)
+                    if probe not in _plain(page.content()):
+                        raise EmptyPost("발행된 글에 본문이 없음")
+                    print("발행된 글 본문 확인됨")
+                except EmptyPost:
+                    raise
+                except Exception as e:
+                    print("발행된 글 확인 못함: %s" % type(e).__name__)
             return url
-        except LoginExpired:
+        except (LoginExpired, EmptyPost):
             raise
         except Exception as e:
             dump_ui(page, "실패 시점")

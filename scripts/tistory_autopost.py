@@ -198,6 +198,10 @@ def is_due(state, now):
            for h in state["history"]):
         print("최근 3시간 안에 로그인 실패가 있어 쉼 (mode=login 으로 직접 로그인 가능)")
         return False
+    if any(h.get("error") == "empty" and now.timestamp() - h.get("ts", 0) < 24 * 3600
+           for h in state["history"]):
+        print("24시간 안에 본문 없는 글이 발행된 적이 있어 멈춤(코드 확인 필요)")
+        return False
     if any(h.get("error") == "gen" and now.timestamp() - h.get("ts", 0) < 3600
            for h in state["history"]):
         print("1시간 안에 글 생성 오류가 있어 쉼")
@@ -956,6 +960,13 @@ def main():
         state["history"].append(entry)
         save_state(state)
         sys.exit(2)
+    except tistory_upload.EmptyPost as e:
+        # 발행은 됐으므로 ok=True 로 남겨 같은 키워드를 다시 쓰지 않게 하고, 24시간 멈춘다
+        entry.update(ok=True, error="empty", url="")
+        alert("본문 없는 글이 발행됨 → 24시간 자동 발행 중지. 블로그에서 그 글을 지워 주세요. (%s)" % e)
+        state["history"].append(entry)
+        save_state(state)
+        sys.exit(6)
     except Exception as e:
         entry.update(ok=False, error=str(e)[:200])
         alert("티스토리 발행 실패: %s" % str(e)[:300])
