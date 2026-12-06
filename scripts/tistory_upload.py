@@ -453,7 +453,12 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             probe = _probe_text(html_body)
 
             def build_final():
-                src = _editor_content(page)
+                try:
+                    src = _editor_content(page)
+                except Exception as e:
+                    if "업로드" in str(e):
+                        return None      # 아직 업로드 중 → 기다림
+                    raise
                 tokens = IMG_TOKEN_RE.findall(src) or IMG_TAG_RE.findall(src)
                 if len(tokens) < len(order):
                     return None
@@ -467,13 +472,17 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             ok = False
             final = None
             has_mce = page.evaluate("() => !!(window.tinymce && tinymce.activeEditor)")
-            deadline = time.time() + 120
+            deadline = time.time() + 240
+            waited = 0
             while True:
                 final = build_final()
                 if final is None:
                     if time.time() > deadline:
-                        raise RuntimeError("에디터에서 사진 코드를 다 찾지 못함(필요 %d)" % len(order))
-                    time.sleep(2)
+                        raise RuntimeError("사진 업로드가 4분 넘게 안 끝남(필요 %d장)" % len(order))
+                    if waited % 15 == 0:
+                        print("사진 업로드 마무리 대기")
+                    time.sleep(3)
+                    waited += 3
                     continue
                 if not has_mce:
                     break

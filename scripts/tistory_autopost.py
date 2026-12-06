@@ -662,12 +662,14 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
     def ask(b):
         last = None
         for _ in range(2):   # JSON 이 잘려 오면 한 번 더
-            t = gem_text(gem_call(b, flash_models()[:6], timeout=240))
+            d = gem_call(b, flash_models()[:6], timeout=240)
+            t = gem_text(d)
             try:
                 return t, parse_json(t)
             except ValueError as e:
                 last = e
-                print("   JSON 형식 오류, 다시 요청")
+                fin = ((d.get("candidates") or [{}])[0]).get("finishReason")
+                print("   JSON 형식 오류(%s, %d자), 다시 요청" % (fin, len(t)))
         raise last
 
     text, post = ask(body)
