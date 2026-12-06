@@ -62,6 +62,8 @@ jobs:
 
       - name: Is it time?
         id: due
+        env:
+          TISTORY_COOKIE: ${{ secrets.TISTORY_COOKIE }}   # 바뀌었는지만 확인(값은 안 남김)
         run: |
           MODE="${{ github.event.inputs.mode }}"
           [ -z "$MODE" ] && MODE=normal
@@ -140,6 +142,7 @@ jobs:
       - name: Relay
         env:
           GH_TOKEN: ${{ github.token }}
+          COOKIE: ${{ secrets.TISTORY_COOKIE }}
         run: |
           since=$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ)
           n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=schedule&created=%3E$since&per_page=1" --jq .total_count)
@@ -147,7 +150,7 @@ jobs:
           git fetch -q origin main && git reset -q --hard origin/main
           python3 -m pip install --quiet --break-system-packages cryptography \
             || python3 -m pip install --quiet cryptography
-          w=$(PYTHONPATH=scripts python3 scripts/tistory_autopost.py next | tail -1)
+          w=$(TISTORY_COOKIE="$COOKIE" PYTHONPATH=scripts python3 scripts/tistory_autopost.py next | tail -1)
           case "$w" in ''|*[!0-9]*) w=40;; esac
           echo "다음 실행까지 ${w}분 대기"
           sleep $((w * 60 + 30))

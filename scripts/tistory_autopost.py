@@ -178,6 +178,13 @@ def slots_due(now):
     return sum(1 for hh, mm in SLOTS if (now.hour, now.minute) >= (hh, mm))
 
 
+def cookie_id():
+    """쿠키 시크릿이 바뀌었는지 알아보기 위한 짧은 지문(값 자체는 저장하지 않음)."""
+    import hashlib
+    c = os.environ.get("TISTORY_COOKIE", "").strip()
+    return hashlib.sha256(c.encode()).hexdigest()[:12] if c else ""
+
+
 def is_due(state, now):
     done = len(posted_today(state, now))
     due = slots_due(now)
@@ -195,11 +202,12 @@ def is_due(state, now):
     if now.timestamp() - last_ok < gap * 60:
         print("직전 글과 %d분이 안 지나서 쉼" % gap)
         return False
-    # 로그인 실패 뒤에는 3시간 쉰다(20분마다 카카오톡 승인 요청이 가지 않게).
-    # 그 전에 다시 하려면 mode=login 으로 직접 실행하면 된다.
+    # 로그인 실패 뒤에는 3시간 쉰다. 단, TISTORY_COOKIE 시크릿을 새 값으로 바꿨으면 바로 다시 시도.
+    cur = cookie_id()
     if any(h.get("error") == "login" and now.timestamp() - h.get("ts", 0) < 3 * 3600
+           and not (cur and h.get("cookie") and h.get("cookie") != cur)
            for h in state["history"]):
-        print("최근 3시간 안에 로그인 실패가 있어 쉼 (mode=login 으로 직접 로그인 가능)")
+        print("최근 3시간 안에 로그인 실패가 있어 쉼 (TISTORY_COOKIE 를 새로 넣으면 바로 재시도)")
         return False
     if any(h.get("error") == "empty" and now.timestamp() - h.get("ts", 0) < 24 * 3600
            for h in state["history"]):
@@ -1088,9 +1096,8 @@ def main():
         print("발행 완료")
     except tistory_upload.LoginExpired as e:
         # 로그인 문제는 글을 올리기 전에 실패한 것이라 중복 위험이 없다 → 키워드를 막지 않음
-        entry.update(ok=False, error="login", keyword="")
-        alert("티스토리 로그인 실패: %s\n깃허브 Actions 에서 이 워크플로를 "
-              "mode=login 으로 실행하면 다시 로그인합니다." % e)
+        entry.update(ok=False, error="login", keyword="", cookie=cookie_id())
+        alert("티스토리 로그인 실패: %s" % e)
         state["history"].append(entry)
         save_state(state)
         sys.exit(2)
