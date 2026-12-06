@@ -31,6 +31,7 @@ on:
 
 permissions:
   contents: write
+  actions: write     # 이어달리기(다음 실행 예약)에 필요
 
 concurrency:
   group: daily
@@ -123,3 +124,33 @@ jobs:
             sleep 3
           done
           echo "상태 저장 실패 (다음 실행에서 재시도)"
+
+  # 깃허브 예약 실행(cron)은 새 저장소에서 한동안 안 돌거나 크게 밀릴 때가 있다.
+  # 최근 2시간 동안 예약 실행이 한 번도 없었으면, 다음 글 차례까지 기다렸다가
+  # 다음 실행을 직접 띄운다. 예약 실행이 제대로 돌기 시작하면 저절로 멈춘다.
+  relay:
+    needs: post
+    if: always() && github.event.inputs.mode != 'dry'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Relay
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=schedule&created=%3E$since&per_page=1" --jq .total_count)
+          if [ "$n" != "0" ]; then echo "예약 실행이 돌고 있어 이어달리기 안 함"; exit 0; fi
+          git fetch -q origin main && git reset -q --hard origin/main
+          python3 -m pip install --quiet --break-system-packages cryptography \
+            || python3 -m pip install --quiet cryptography
+          w=$(PYTHONPATH=scripts python3 scripts/tistory_autopost.py next | tail -1)
+          case "$w" in ''|*[!0-9]*) w=40;; esac
+          echo "다음 실행까지 ${w}분 대기"
+          sleep $((w * 60 + 30))
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/dispatches" \
+            -f ref=main -f 'inputs[mode]=normal'
+          echo "다음 실행을 띄움"

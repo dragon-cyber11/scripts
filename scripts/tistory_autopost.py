@@ -1001,6 +1001,20 @@ def main():
         # 0 = 올릴 차례, 10 = 아님
         sys.exit(0 if is_due(state, now) else 10)
 
+    if mode == "next":
+        # 다음 글을 올릴 수 있게 되기까지 몇 분 남았는지(최대 40). 이어달리기용.
+        import contextlib
+        import io
+        state = load_state()
+        for m in range(0, 41):
+            with contextlib.redirect_stdout(io.StringIO()):
+                ok = is_due(state, now + timedelta(minutes=m))
+            if ok:
+                print(m)
+                return
+        print(40)
+        return
+
     state = load_state()
 
     if not BLOG and mode != "dry":
