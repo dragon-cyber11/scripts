@@ -260,7 +260,8 @@ def _upload_image(page, path):
         if _wait_image(page, before, 20):
             return True
     # 2) 보이는 툴바 메뉴를 열어 '사진' 항목 → 파일 선택 창
-    for opener in ["#attach-layer-btn"] + ["#mceu_%d-open" % k for k in range(0, 3)]:
+    # 실측: 보이는 툴바 첫 버튼(mceu_0) 메뉴에 사진/파일/슬라이드쇼가 있다
+    for opener in ["#mceu_0-open", "#mceu_1-open", "#mceu_2-open", "#attach-layer-btn"]:
         if not page.locator(opener).count():
             continue
         _smart_click(page, opener)
