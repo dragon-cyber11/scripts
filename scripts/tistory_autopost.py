@@ -607,7 +607,9 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "   background: 키워드의 배경·경과·의미를 설명하는 문단 3~4개.\n"
         "   body 에서 이미 한 이야기를 이어 쓰지 말고, 그 일이 있기까지의 과정·인물·제도 등\n"
         "   읽는 사람이 알면 좋은 배경을 쓴다. 소제목도 그 내용에 맞게 짓는다.\n"
-        "8. 본문+배경 합쳐서 한글 1,800~2,600자.\n"
+        "8. 본문+배경 합쳐서 한글 1,800~2,600자. 단, 메모의 사실이 적으면 억지로 늘리지 말고\n"
+        "   짧게 쓴다. 분량을 채우려고 메모에 없는 추측('~했던 것으로 전해진다',\n"
+        "   '~할 것으로 기대된다', 인물의 성격·관계에 대한 짐작)을 쓰지 않는다.\n"
         "9. tags: 검색용 태그 6~8개(키워드, 관련 인물·기관·사건). # 없이.\n"
         "10. image_query_en: 무료 스톡사진 사이트에서 찾을 영어 검색어 2~3단어.\n"
         "    실제 인물 이름은 넣지 말고 주제를 나타내는 일반적인 장면으로\n"
@@ -633,7 +635,7 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
 
     text, post = ask(body)
     n = sum(len(x) for x in (post.get("body") or []) + (post.get("background") or []))
-    if not post.get("skip") and n < MIN_CHARS:
+    if not post.get("skip") and n < MIN_CHARS and len(facts) >= 900:
         # 짧게 나오면 한 번만 늘려 달라고 한다(메모에 있는 사실 안에서)
         print("   본문 %d자 → 늘려서 다시 요청" % n)
         more = json.loads(json.dumps(body))
@@ -652,14 +654,14 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         except Exception as e:
             print("   늘리기 실패, 처음 글 사용: %s" % type(e).__name__)
     if not post.get("skip"):
-        post = polish(post, body)
+        post = polish(post, body, facts)
     return post
 
 
 POLISH_FIELDS = ("title", "subtitle", "body", "background_heading", "background")
 
 
-def polish(post, body):
+def polish(post, body, facts):
     """다 쓴 글을 한 번 더 읽고 어색한 연결·반복·번역투만 고친다. 사실과 길이는 그대로."""
     def size(p):
         return sum(len(x) for x in (p.get("body") or []) + (p.get("background") or []))
@@ -671,9 +673,10 @@ def polish(post, body):
         "- 같은 내용을 되풀이한 문장은 하나로 합치거나 뺀다.\n"
         "- 과장된 꾸밈말, 번역투, 지나치게 긴 문장, 어색한 단어 선택을 자연스러운 한국어로 고친다.\n"
         "- 사실(이름, 숫자, 날짜, 발언 내용)은 바꾸거나 더하지 않는다.\n"
-        "- 전체 길이는 원래와 비슷하게 유지한다(10%% 넘게 줄이지 않는다).\n"
-        "- 같은 키를 가진 JSON 으로만 출력한다.\n\n%s"
-        % json.dumps(draft, ensure_ascii=False)}]}]
+        "- 아래 [사실 메모]로 뒷받침되지 않는 추측·짐작 문장(인물의 성격, 관계, 앞으로의 기대 등)은 뺀다.\n"
+        "- 그 밖에는 전체 길이를 원래와 비슷하게 유지한다.\n"
+        "- 같은 키를 가진 JSON 으로만 출력한다.\n\n[사실 메모]\n%s\n\n[글]\n%s"
+        % (facts, json.dumps(draft, ensure_ascii=False))}]}]
     req["generationConfig"] = dict(body["generationConfig"], temperature=0.4,
                                    responseSchema={
         "type": "OBJECT",
@@ -682,7 +685,7 @@ def polish(post, body):
     try:
         t = gem_text(gem_call(req, flash_models()[:6]))
         new = json.loads(re.sub(r"^```(?:json)?|```$", "", t.strip()).strip())
-        if all(new.get(k) for k in POLISH_FIELDS) and size(new) >= size(post) * 0.85:
+        if all(new.get(k) for k in POLISH_FIELDS) and size(new) >= max(900, size(post) * 0.7):
             print("   다듬기 완료 (%d자 → %d자)" % (size(post), size(new)))
             return dict(post, **{k: new[k] for k in POLISH_FIELDS})
         print("   다듬기 결과가 짧아 원래 글 사용")
@@ -885,7 +888,7 @@ def display_keyword(keyword, short):
     글 안에서는 짧은 검색어로 바꿔 쓴다(그대로 넣으면 문장이 어색해짐)."""
     kw = keyword.strip()
     short = (short or "").strip().strip("'\"")
-    asky = kw.endswith(ASK_ENDINGS) or len(kw) > 20
+    asky = kw.endswith(ASK_ENDINGS) or len(kw) > 20 or re.search(r"[!?,~\"“”‘’]", kw)
     if asky and 2 <= len(short) <= 20:
         return short
     if asky:
