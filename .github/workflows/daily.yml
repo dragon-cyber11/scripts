@@ -38,7 +38,7 @@ concurrency:
 
 env:
   TISTORY_CATEGORY: 실시간 이슈
-  TISTORY_VISIBILITY: private      # 글 확인 후 public 으로 바꾸기
+  TISTORY_VISIBILITY: public       # private 로 바꾸면 비공개로 올라감
   TISTORY_BLOG: ${{ secrets.TISTORY_BLOG }}
   TISTORY_BLOG_TITLE: ${{ secrets.TISTORY_BLOG_TITLE }}
   TISTORY_STATE_KEY: ${{ secrets.TISTORY_STATE_KEY }}

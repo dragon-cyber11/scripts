@@ -5,8 +5,8 @@
 - 발행 시각: 한국시간 07:10부터 1시간 간격으로 15개 (마지막 21:10)
 - 같은 이슈를 다룬 키워드는 48시간 안에 다시 쓰지 않음
 - 사진: 직접 그린 제목 카드 + Pixabay 무료 사진(선택). 저작권 문제 없는 것만 사용
-- 처음에는 비공개로 올라감. 공개로 바꾸려면 `.github/workflows/daily.yml`에서
-  `TISTORY_VISIBILITY: private`를 `public`으로 수정
+- 공개로 올라감. 비공개로 바꾸려면 `.github/workflows/daily.yml`에서
+  `TISTORY_VISIBILITY: public`을 `private`로 수정
 - 블로그 주소·이름은 시크릿으로만 받고, 발행 기록과 로그인 상태는 암호화해서 저장
 
 ## 처음 설정
