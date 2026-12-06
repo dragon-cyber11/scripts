@@ -80,6 +80,8 @@ OUT_DIR = "out"
 SLOTS = [(h, 10) for h in range(7, 22)]
 DAILY_MAX = len(SLOTS)
 LATE_HOUR = 23            # 이 시각이 넘으면 밀린 글은 포기(밤늦게 몰아 올리지 않음)
+MIN_CHARS = 1500          # 이보다 짧으면 한 번 늘려 달라고 함(기존 글은 2,500자 안팎)
+TARGET_CHARS = 2000
 MIN_GAP_MINUTES = 35      # 글과 글 사이 최소 간격(밀린 글 따라잡을 때도). 20분마다 깨므로 실제 40분
 REPEAT_HOURS = 48         # 같은 키워드는 이 시간 안에 다시 안 씀
 MAX_TRIES = 5             # 한 번 실행에서 skip 되면 다음 키워드로 넘어가는 최대 횟수
@@ -600,9 +602,30 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         },
         "safetySettings": SAFETY,
     }
-    text = gem_text(gem_call(body, flash_models()[:6]))
-    text = re.sub(r"^```(?:json)?|```$", "", text.strip()).strip()
-    return json.loads(text)
+    def ask(b):
+        t = gem_text(gem_call(b, flash_models()[:6]))
+        return t, json.loads(re.sub(r"^```(?:json)?|```$", "", t.strip()).strip())
+
+    text, post = ask(body)
+    n = sum(len(x) for x in (post.get("body") or []) + (post.get("background") or []))
+    if not post.get("skip") and n < MIN_CHARS:
+        # 짧게 나오면 한 번만 늘려 달라고 한다(메모에 있는 사실 안에서)
+        print("   본문 %d자 → 늘려서 다시 요청" % n)
+        more = json.loads(json.dumps(body))
+        more["contents"] += [
+            {"role": "model", "parts": [{"text": text}]},
+            {"role": "user", "parts": [{"text":
+                "본문(body)과 배경(background)을 합쳐 한글 %d자 이상이 되도록 늘려라. "
+                "문단을 더 나누고 메모의 사실을 더 자세히 풀어 쓰되, 메모에 없는 사실은 "
+                "추가하지 마라. 같은 JSON 형식으로 전체를 다시 출력해라." % TARGET_CHARS}]}]
+        try:
+            _, post2 = ask(more)
+            n2 = sum(len(x) for x in (post2.get("body") or []) + (post2.get("background") or []))
+            if not post2.get("skip") and n2 > n:
+                post = post2
+        except Exception as e:
+            print("   늘리기 실패, 처음 글 사용: %s" % type(e).__name__)
+    return post
 
 
 # ───────────────────────── 이미지 ─────────────────────────
