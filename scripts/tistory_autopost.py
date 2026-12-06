@@ -689,12 +689,21 @@ def main():
     mode = args[0] if args else "normal"
     forced_kw = args[1] if len(args) > 1 else ""
     now = now_kst()
-    state = load_state()
 
     if mode == "check":
+        # 필수 시크릿이 아직 없으면(설정 전) 실패로 남기지 않고 조용히 건너뜀.
+        # 실패로 끝나면 깃허브가 20분마다 실패 메일을 보낸다.
+        missing = [k for k in ("TISTORY_BLOG", "TISTORY_STATE_KEY")
+                   if not os.environ.get(k, "").strip()]
+        if missing:
+            print("설정 전이라 건너뜀. 없는 시크릿: %s" % ", ".join(missing))
+            sys.exit(10)
+        state = load_state()
         # 워크플로가 무거운 설치(크로미움 등)를 하기 전에 올릴 차례인지만 본다.
         # 0 = 올릴 차례, 10 = 아님
         sys.exit(0 if is_due(state, now) else 10)
+
+    state = load_state()
 
     if mode == "login":
         # 핸드폰에서 워크플로를 mode=login 으로 실행 → 텔레그램으로 온 QR 을 카톡으로 스캔
