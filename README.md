@@ -20,7 +20,8 @@ Settings → Secrets and variables → Actions → New repository secret
 | `GEMINI_API_KEY` | Gemini API 키 | 예 |
 | `TISTORY_COOKIE` | 크롬에서 티스토리 로그인 → F12 → Application → Cookies → `https://www.tistory.com` → `TSSESSION`의 Value | 예 |
 | `TISTORY_STATE_KEY` | 아무 긴 문자열(16자 이상). 발행 기록과 로그인 정보를 암호화하는 열쇠 | 예 |
-| `NAVER_CLIENT_ID` + `NAVER_CLIENT_SECRET` | 네이버 검색 API 키. Gemini 구글 검색이 무료로 안 될 때 최근 기사를 여기서 모음 | 사실상 예 |
+| `TAVILY_API_KEY` | app.tavily.com 무료 키(월 1,000회). 최근 기사를 여기서 모음 | 예 |
+| `NAVER_CLIENT_ID` + `NAVER_CLIENT_SECRET` | 네이버 검색 API 키(Tavily 대신 쓸 때) | 아니요 |
 | `PIXABAY_API_KEY` | pixabay.com 무료 API 키. 없으면 제목 카드만 들어감 | 아니요 |
 
 ## 실행

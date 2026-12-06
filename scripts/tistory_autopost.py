@@ -33,7 +33,8 @@
 # 환경변수:
 #   GEMINI_API_KEY   (필수)
 #   GEMINI_MODEL     (선택) 모델 고정. 없으면 쓸 수 있는 최신 flash 를 고름
-#   NAVER_CLIENT_ID / NAVER_CLIENT_SECRET (선택) Gemini 구글 검색이 막혔을 때 쓸 네이버 뉴스 검색
+#   TAVILY_API_KEY   최근 기사 검색(무료 월 1,000회). 없으면 네이버 → Gemini 구글 검색 순
+#   NAVER_CLIENT_ID / NAVER_CLIENT_SECRET (선택) 네이버 뉴스 검색
 #   PIXABAY_API_KEY  (선택) 본문 사진. 없으면 제목 카드만 들어감
 #   TISTORY_BLOG     (필수) 블로그 주소 앞부분(xxx.tistory.com 의 xxx). 시크릿으로 둬서 로그에서 가려지게
 #   TISTORY_BLOG_TITLE (선택) 블로그 이름. 마무리 문구·대표 이미지에 들어감. 역시 시크릿
@@ -401,8 +402,12 @@ RESEARCH_RULES = (
 
 
 def research(keyword, now):
-    """(사실 메모, 출처 목록). 구글 검색이 되면 그걸로, 막히면 네이버 뉴스로."""
+    """(사실 메모, 출처 목록). Tavily → 네이버 → Gemini 구글 검색 순으로 되는 것을 쓴다."""
     global _grounding_off
+    if os.environ.get("TAVILY_API_KEY", "").strip():
+        return research_tavily(keyword, now)
+    if os.environ.get("NAVER_CLIENT_ID", "").strip():
+        return research_naver(keyword, now)
     if not _grounding_off:
         prompt = ("오늘은 %s (한국시간)이다. 한국 실시간 검색어에 '%s' 가 올라왔다.\n"
                   "구글 검색으로 확인해서 이 키워드가 지금 왜 화제인지 정리해라.\n%s"
@@ -423,6 +428,54 @@ def research(keyword, now):
             print("구글 검색 사용 불가 → 이번 실행은 네이버 뉴스로 (%s)" % str(e)[:80])
             _grounding_off = True
     return research_naver(keyword, now)
+
+
+TAVILY_URL = "https://api.tavily.com/search"
+
+
+def _tavily(query, **opts):
+    key = os.environ["TAVILY_API_KEY"].strip()
+    body = {"query": query, "max_results": 8, "search_depth": "basic",
+            "include_answer": False, "include_raw_content": False}
+    body.update(opts)
+    req = urllib.request.Request(TAVILY_URL, data=json.dumps(body).encode("utf-8"),
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": "Bearer " + key})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        return json.loads(r.read().decode("utf-8")).get("results") or []
+
+
+def research_tavily(keyword, now):
+    """Tavily 검색(무료 월 1,000회)으로 최근 기사 내용을 모아 Gemini 에게 사실만 정리시킨다."""
+    try:
+        res = _tavily(keyword + " 뉴스", topic="news", days=3)
+        if len(res) < 3:
+            res += _tavily(keyword, topic="general", time_range="week")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("Tavily HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:200]))
+    seen, items = set(), []
+    for r in res:
+        url, content = r.get("url") or "", (r.get("content") or "").strip()
+        if not content or url in seen:
+            continue
+        seen.add(url)
+        items.append((r.get("published_date") or "", (r.get("title") or "").strip(), content[:900]))
+    if len(items) < 2:
+        return "NO_INFO", []
+    lines = ["[%s] %s\n%s" % (d[:16], t, c) for d, t, c in items[:10]]
+    prompt = ("오늘은 %s (한국시간)이다. 한국 실시간 검색어에 '%s' 가 올라왔다.\n"
+              "아래 검색 결과만 근거로 이 키워드가 왜 화제인지 정리해라. 검색 결과에 없는 내용은 "
+              "쓰지 않는다(배경 설명은 널리 알려진 사실만 짧게). 날짜가 오래된 결과는 배경으로만 쓴다.\n"
+              "%s\n\n[검색 결과]\n%s"
+              % (now.strftime("%Y년 %m월 %d일 %H시"), keyword, RESEARCH_RULES,
+                 "\n\n".join(lines)))
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192},
+        "safetySettings": SAFETY,
+    }
+    text = gem_text(gem_call(body, flash_models()[:6]))
+    return text, [t for _, t, _ in items[:10]]
 
 
 def _strip(t):
