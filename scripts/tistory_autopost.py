@@ -205,7 +205,7 @@ def is_due(state, now):
     # 로그인 실패 뒤에는 3시간 쉰다. 단, TISTORY_COOKIE 시크릿을 새 값으로 바꿨으면 바로 다시 시도.
     cur = cookie_id()
     if any(h.get("error") == "login" and now.timestamp() - h.get("ts", 0) < 3 * 3600
-           and not (cur and h.get("cookie") and h.get("cookie") != cur)
+           and not (cur and h.get("cookie", "") != cur)
            for h in state["history"]):
         print("최근 3시간 안에 로그인 실패가 있어 쉼 (TISTORY_COOKIE 를 새로 넣으면 바로 재시도)")
         return False
