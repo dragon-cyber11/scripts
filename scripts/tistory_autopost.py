@@ -368,17 +368,24 @@ def _mname(m):
     return m if m.startswith("models/") else "models/" + m
 
 
-def gem_call(body, models, timeout=120, tries=2):
-    """models 를 순서대로 시도. 한도·권한·없는 모델이면 다음 모델로 넘어간다."""
+def gem_call(body, models, timeout=150, tries=2):
+    """models 를 순서대로 시도. 한도·권한·없는 모델·시간 초과면 다음 모델로 넘어간다.
+    최신 모델은 오래 '생각'하다 시간 초과가 잦아서 생각 수준을 낮춰 부른다(지원 안 하면 빼고)."""
     last = None
     for model in [_mname(m) for m in models]:
+        b = json.loads(json.dumps(body))
+        b.setdefault("generationConfig", {})["thinkingConfig"] = {"thinkingLevel": "low"}
         for i in range(tries):
             try:
-                return gem_req("/%s:generateContent" % model, body, timeout=timeout)
+                return gem_req("/%s:generateContent" % model, b, timeout=timeout)
             except urllib.error.HTTPError as e:
                 last = e
                 detail = e.read().decode("utf-8", "replace")[:300]
                 print("Gemini HTTP %s (%s): %s" % (e.code, model, detail))
+                if e.code == 400 and "thinking" in detail.lower() \
+                        and "thinkingConfig" in b["generationConfig"]:
+                    del b["generationConfig"]["thinkingConfig"]   # 이 모델은 설정 미지원
+                    continue
                 if e.code >= 500:
                     time.sleep(15 * (i + 1))
                     continue
@@ -388,8 +395,8 @@ def gem_call(body, models, timeout=120, tries=2):
                 break   # 400/403/404/한도 소진 → 다음 모델
             except Exception as e:
                 last = e
-                print("Gemini 오류 (%s): %s" % (model, e))
-                time.sleep(10)
+                print("Gemini 오류 (%s): %s → 다음 모델" % (model, e))
+                break   # 시간 초과는 같은 모델로 다시 해도 또 느리다
     raise RuntimeError("Gemini 실패: %s" % last)
 
 
