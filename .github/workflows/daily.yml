@@ -9,7 +9,7 @@
 # [공개 저장소 주의]
 #   블로그 주소·이름은 코드에 적지 않고 시크릿으로 받는다(로그에서도 *** 로 가려짐).
 #   발행 기록과 로그인 상태는 TISTORY_STATE_KEY 로 암호화해서 .state/ 에 저장한다.
-#   미리보기(dry)는 아티팩트로 남기지 않고 텔레그램으로만 보낸다.
+#   dry 는 글이 만들어지는지만 확인하고 결과물은 남기지 않는다.
 #
 # 시크릿: README.md 참고
 name: Daily
@@ -20,10 +20,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: '실행 방식 (dry=미리보기만, now=지금 1개 발행, normal=시각 판단, login=카카오 QR 로그인)'
+        description: '실행 방식 (dry=글 생성만 시험, now=지금 1개 발행, normal=시각 판단)'
         type: choice
         default: dry
-        options: [dry, now, normal, login]
+        options: [dry, now, normal]
       keyword:
         description: '키워드 직접 지정(선택, 비우면 실시간 검색어에서 고름)'
         type: string
@@ -92,10 +92,10 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
+          NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
           TISTORY_STATE: ${{ secrets.TISTORY_STATE }}
           TISTORY_COOKIE: ${{ secrets.TISTORY_COOKIE }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TISTORY_ALERT_CHAT: ${{ secrets.TISTORY_ALERT_CHAT }}
           KEYWORD: ${{ github.event.inputs.keyword }}
         run: |
           PYTHONPATH=scripts python3 scripts/tistory_autopost.py "${{ steps.due.outputs.mode }}" "$KEYWORD"

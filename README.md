@@ -20,17 +20,16 @@ Settings → Secrets and variables → Actions → New repository secret
 | `GEMINI_API_KEY` | Gemini API 키 | 예 |
 | `TISTORY_COOKIE` | 크롬에서 티스토리 로그인 → F12 → Application → Cookies → `https://www.tistory.com` → `TSSESSION`의 Value | 예 |
 | `TISTORY_STATE_KEY` | 아무 긴 문자열(16자 이상). 발행 기록과 로그인 정보를 암호화하는 열쇠 | 예 |
+| `NAVER_CLIENT_ID` + `NAVER_CLIENT_SECRET` | 네이버 검색 API 키. Gemini 구글 검색이 무료로 안 될 때 최근 기사를 여기서 모음 | 사실상 예 |
 | `PIXABAY_API_KEY` | pixabay.com 무료 API 키. 없으면 제목 카드만 들어감 | 아니요 |
-| `TELEGRAM_BOT_TOKEN` + `TISTORY_ALERT_CHAT` | 미리보기·실패 알림을 받을 텔레그램 봇 토큰과 본인 채팅 ID | 미리보기를 보려면 예 |
 
 ## 실행
 
 Actions → Daily → Run workflow
 
-- `dry`: 글과 사진만 만들어 텔레그램으로 보내고 올리지는 않음
+- `dry`: 글이 만들어지는지만 시험하고 올리지 않음
 - `now`: 지금 1개 발행
 - `normal`: 예약 실행과 같음(올릴 차례일 때만 발행)
-- `login`: 텔레그램으로 카카오 QR을 받아 다시 로그인
 
 설정만 해 두면 이후에는 20분마다 알아서 돌아갑니다.
 

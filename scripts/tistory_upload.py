@@ -4,20 +4,13 @@
 #   티스토리 Open API(글쓰기 API)는 2024년 2월에 종료됐다. 남은 방법은 사람이 쓰듯
 #   관리 화면(글쓰기 에디터)을 직접 조작하는 것뿐이다. Playwright(크로미움)로 한다.
 #
-# [로그인] 두 가지 방법 중 하나
-#   (가) 핸드폰으로: 워크플로를 mode=login 으로 실행하면 깃허브 서버가 카카오
-#       'QR코드 로그인' 화면을 열고, 그 QR 을 텔레그램(TISTORY_ALERT_CHAT)으로 보낸다.
-#       카카오톡 > 더보기 > 오른쪽 위 QR 스캔으로 찍으면 로그인된다(5분 안에).
-#       * 아이디/비밀번호 자동 입력은 쓰지 않는다. 실측 결과 서버 IP 에서는 카카오가
-#         곧바로 보안문자(자동입력 방지)를 띄워서 막힌다. QR 로그인은 막히지 않았다.
-#       로그인 상태(쿠키)는 TISTORY_STATE_KEY 로 암호화해서 .state/tistory_state.enc 에
-#       저장한다. 공개 저장소라 파일은 누구나 볼 수 있지만, 키 없이는 풀 수 없다.
-#       '로그인 상태 유지'를 켜 두므로 티스토리 쿠키가 만료돼도 카카오 쪽 로그인이
-#       살아 있으면 QR 없이 다시 들어가고, 그것도 끝났으면 QR 을 다시 보낸다.
-#   (나) 설치 없이: 크롬에서 티스토리에 로그인하고 개발자도구(F12) > Application > Cookies
-#       에서 TSSESSION 값을 복사해 TISTORY_COOKIE 시크릿에 넣는다.
-#   (다) PC 에서: scripts/tistory_login.py 로 만든 쿠키를 TISTORY_STATE 시크릿에 넣는다.
-#   둘 다 안 되면 LoginExpired 를 던지고 호출자가 알림을 보낸다.
+# [로그인]
+#   크롬에서 복사한 TSSESSION 쿠키 값을 TISTORY_COOKIE 시크릿에 넣는다(또는 PC 에서
+#   scripts/tistory_login.py 로 만든 값을 TISTORY_STATE 에). 서버에서 아이디/비밀번호로
+#   로그인하는 건 카카오 보안문자에 막혀서(실측) 쓰지 않는다.
+#   로그인 상태는 TISTORY_STATE_KEY 로 암호화해서 .state/tistory_state.enc 에 이어 저장한다.
+#   쿠키가 만료되면 카카오 로그인 유지 상태로 다시 들어가 보고, 안 되면 LoginExpired.
+#   그때는 TISTORY_COOKIE 를 새 값으로 바꾸면 된다.
 #
 # [에디터 조작 순서]
 #   1) 새 글 화면 열기 (예전에 쓰다 만 글을 이어 쓸지 물으면 '아니오')
@@ -27,9 +20,6 @@
 #      자리표시에 끼워 넣은 최종 HTML 로 통째로 바꾼다
 #   4) 제목·카테고리·태그 입력 → 완료 → 공개/비공개 선택 → 발행
 #
-# [실패 시]
-#   이 저장소는 공개 저장소라 화면 캡처를 Actions 아티팩트로 남기면 누구나 받을 수 있다.
-#   그래서 캡처는 TISTORY_ALERT_CHAT(텔레그램)이 설정돼 있을 때 그쪽으로만 보낸다.
 import base64
 import hashlib
 import json
@@ -56,7 +46,6 @@ class LoginExpired(Exception):
 
 
 STATE_ENC = os.path.join(".state", "tistory_state.enc")
-LOGIN_WAIT_SECONDS = 285   # QR 스캔을 기다리는 시간 (카카오 QR 유효시간 5분)
 
 
 def _cipher():
@@ -122,21 +111,6 @@ def save_state_dict(state):
     return True
 
 
-def tg_text(msg):
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.environ.get("TISTORY_ALERT_CHAT", "").strip()
-    print("[알림] " + msg)
-    if not token or not chat:
-        return
-    try:
-        data = json.dumps({"chat_id": chat, "text": msg}).encode()
-        urllib.request.urlopen(urllib.request.Request(
-            "https://api.telegram.org/bot%s/sendMessage" % token, data=data,
-            headers={"Content-Type": "application/json"}), timeout=10)
-    except Exception as e:
-        print("텔레그램 알림 실패: %s" % type(e).__name__)
-
-
 def _click_text(page, pattern):
     """'동의하고 계속하기' 같은 버튼을 글자로 찾아 누른다. 눌렀으면 True."""
     btn = page.locator("button, a[role=button], input[type=submit]").filter(
@@ -154,14 +128,9 @@ def _logged_in(url):
     return "tistory.com" in url and "/auth/login" not in url and "kakao.com" not in url
 
 
-def _alert_chat_ready():
-    return bool(os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-                and os.environ.get("TISTORY_ALERT_CHAT", "").strip())
-
-
 def kakao_login(page):
-    """카카오 계정으로 티스토리 로그인. 카카오 로그인이 살아 있으면 그대로 들어가고,
-    아니면 QR 을 텔레그램으로 보내 스캔을 기다린다. 실패하면 LoginExpired."""
+    """카카오 로그인 유지 상태가 살아 있으면 그걸로 티스토리에 다시 들어간다.
+    안 되면 LoginExpired (TISTORY_COOKIE 를 새로 넣어야 함)."""
     page.goto("https://www.tistory.com/auth/login", wait_until="domcontentloaded",
               timeout=60000)
     time.sleep(2)
@@ -169,116 +138,13 @@ def kakao_login(page):
     time.sleep(4)
     for _ in range(3):   # 계정 선택·동의 화면이면 넘어감
         if _logged_in(page.url):
-            print("카카오 로그인 유지 상태로 바로 로그인됨")
+            print("카카오 로그인 유지 상태로 다시 로그인됨")
             return True
         if not _click_text(page, r"^(동의하고 계속하기|계속하기)$"):
             break
         time.sleep(3)
-
-    if not _alert_chat_ready():
-        raise LoginExpired("로그인이 필요한데 QR 을 보낼 텔레그램(TISTORY_ALERT_CHAT)이 없음")
-    qr_btn = page.locator("button").filter(has_text=re.compile(r"QR\s*코드 로그인"))
-    if not qr_btn.count():
-        raise LoginExpired("카카오 QR코드 로그인 버튼을 찾지 못함")
-    qr_btn.first.click()
-    time.sleep(4)
-    # '로그인 상태 유지' 켜기 → 다음부터 QR 없이 재로그인 가능
-    try:
-        box = page.locator("input[type=checkbox]")
-        if box.count():
-            box.first.check(force=True)
-    except Exception:
-        pass
-    shot = os.path.join(tempfile.gettempdir(), "kakao_qr.png")
-    page.screenshot(path=shot)
-    send_screenshot(shot, "📱 티스토리 자동글 로그인\n카카오톡 > 더보기 > 오른쪽 위 QR 스캔으로 "
-                          "이 QR 을 찍어 주세요. %d분 안에 해야 합니다." % (LOGIN_WAIT_SECONDS // 60 + 1))
-
-    deadline = time.time() + LOGIN_WAIT_SECONDS
-    while time.time() < deadline:
-        time.sleep(2)
-        if _logged_in(page.url):
-            print("카카오 QR 로그인 성공")
-            return True
-        try:
-            body = page.inner_text("body")[:3000]
-        except Exception:
-            continue
-        if re.search(r"문제에 답해|자동입력 방지|보안문자|captcha", body, re.I):
-            raise LoginExpired("카카오가 보안문자를 요구함. PC 에서 tistory_login.py 방식으로 해야 함")
-        if re.search(r"보호조치|이용이 제한|비정상적인", body):
-            raise LoginExpired("카카오가 이 로그인을 막음. 카카오 계정 상태를 확인하세요")
-        _click_text(page, r"^(동의하고 계속하기|계속하기)$")
-    raise LoginExpired("QR 스캔이 %d분 안에 되지 않음" % (LOGIN_WAIT_SECONDS // 60 + 1))
-
-
-def login_only(blog, headless=True):
-    """로그인만 해서 상태를 저장(워크플로 mode=login). 성공하면 True."""
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless, args=["--lang=ko-KR"])
-        ctx = browser.new_context(locale="ko-KR", timezone_id="Asia/Seoul", user_agent=UA,
-                                  viewport={"width": 1400, "height": 1000})
-        page = ctx.new_page()
-        page.on("dialog", lambda d: d.dismiss())
-        try:
-            kakao_login(page)
-            page.goto("https://%s.tistory.com/manage/newpost/?type=post" % blog,
-                      wait_until="domcontentloaded", timeout=60000)
-            time.sleep(3)
-            if _is_login_page(page.url):
-                raise LoginExpired("로그인은 됐지만 %s 블로그 관리 화면이 안 열림 "
-                                   "(블로그 주소·계정 확인)" % blog)
-            if not save_state_dict(ctx.storage_state()):
-                raise LoginExpired("TISTORY_STATE_KEY 시크릿이 없거나 16자보다 짧음")
-            return True
-        except Exception as e:
-            shot = os.path.join(tempfile.gettempdir(), "tistory_login_fail.png")
-            try:
-                page.screenshot(path=shot)
-                pass   # 오류 캡처는 텔레그램으로 보내지 않음(사용자 요청)
-            except Exception:
-                pass
-            raise
-        finally:
-            browser.close()
-
-
-def _tg_upload(method, field, path, caption, mime):
-    """텔레그램으로 파일 전송. 성공하면 True. (TISTORY_ALERT_CHAT 이 있을 때만)"""
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.environ.get("TISTORY_ALERT_CHAT", "").strip()
-    if not token or not chat or not os.path.exists(path):
-        return False
-    boundary = "----tgupload%d" % int(time.time() * 1000)
-    with open(path, "rb") as f:
-        data = f.read()
-    name = os.path.basename(path).encode("utf-8")
-    body = b"".join([
-        b"--%s\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n%s\r\n"
-        % (boundary.encode(), chat.encode()),
-        b"--%s\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n%s\r\n"
-        % (boundary.encode(), caption[:900].encode("utf-8")),
-        b"--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
-        b"Content-Type: %s\r\n\r\n" % (boundary.encode(), field.encode(), name, mime.encode()),
-        data, b"\r\n", b"--%s--\r\n" % boundary.encode()])
-    try:
-        urllib.request.urlopen(urllib.request.Request(
-            "https://api.telegram.org/bot%s/%s" % (token, method), data=body,
-            headers={"Content-Type": "multipart/form-data; boundary=" + boundary}),
-            timeout=30)
-        return True
-    except Exception as e:
-        print("텔레그램 파일 전송 실패: %s" % type(e).__name__)
-        return False
-
-
-def send_screenshot(png_path, caption):
-    return _tg_upload("sendPhoto", "photo", png_path, caption, "image/png")
-
-
-def send_document(path, caption):
-    return _tg_upload("sendDocument", "document", path, caption, "text/html")
+    raise LoginExpired("로그인 쿠키 만료. 크롬에서 TSSESSION 값을 다시 복사해 "
+                       "TISTORY_COOKIE 시크릿을 바꿔 주세요")
 
 
 def _is_login_page(url):
@@ -404,7 +270,6 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
     from playwright.sync_api import sync_playwright
 
     state = load_state_dict()
-    shot = os.path.join(tempfile.gettempdir(), "tistory_fail.png")
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless, args=["--lang=ko-KR"])
         ctx = browser.new_context(storage_state=state, locale="ko-KR",
@@ -438,7 +303,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
                               % blog, wait_until="domcontentloaded", timeout=60000)
                     time.sleep(2)
             if _is_login_page(page.url):
-                # 그래도 안 되면 카카오 로그인(로그인 유지 상태 또는 텔레그램 QR)
+                # 그래도 안 되면 카카오 로그인 유지 상태로 시도
                 print("로그인 필요 → 카카오 로그인 시도")
                 kakao_login(page)
                 save_state_dict(ctx.storage_state())
@@ -496,11 +361,6 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
         except LoginExpired:
             raise
         except Exception as e:
-            try:
-                page.screenshot(path=shot, full_page=False)
-                pass   # 오류 캡처는 텔레그램으로 보내지 않음(사용자 요청)
-            except Exception:
-                pass
             # 주소 전체는 블로그가 드러나므로 경로만 (공개 저장소 로그)
             print("현재 화면: %s / 확인창: %s"
                   % (urllib.parse.urlsplit(page.url).path, seen))

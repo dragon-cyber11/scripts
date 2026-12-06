@@ -28,20 +28,19 @@
 #   python3 scripts/tistory_autopost.py dry      # 글+사진만 만들어 out/ 에 저장, 업로드 안 함
 #   python3 scripts/tistory_autopost.py now      # 시각 무시하고 지금 1개 발행
 #   python3 scripts/tistory_autopost.py check    # 올릴 차례면 종료코드 0, 아니면 10
-#   python3 scripts/tistory_autopost.py login    # 카카오 로그인만 해서 상태 저장
 #   python3 scripts/tistory_autopost.py dry "키워드"   # 키워드를 직접 지정해서 미리보기
 #
 # 환경변수:
 #   GEMINI_API_KEY   (필수)
 #   GEMINI_MODEL     (선택) 모델 고정. 없으면 쓸 수 있는 최신 flash 를 고름
+#   NAVER_CLIENT_ID / NAVER_CLIENT_SECRET (선택) Gemini 구글 검색이 막혔을 때 쓸 네이버 뉴스 검색
 #   PIXABAY_API_KEY  (선택) 본문 사진. 없으면 제목 카드만 들어감
 #   TISTORY_BLOG     (필수) 블로그 주소 앞부분(xxx.tistory.com 의 xxx). 시크릿으로 둬서 로그에서 가려지게
 #   TISTORY_BLOG_TITLE (선택) 블로그 이름. 마무리 문구·대표 이미지에 들어감. 역시 시크릿
 #   TISTORY_CATEGORY (선택) 기본 "실시간 이슈"
 #   TISTORY_VISIBILITY (선택) public / private. 기본 private(처음엔 확인 후 공개 권장)
-#   TISTORY_STATE_KEY + TISTORY_ALERT_CHAT   핸드폰 QR 로그인 방식(tistory_upload.py 참고)
+#   TISTORY_STATE_KEY 발행 기록·로그인 상태 암호화 열쇠
 #   TISTORY_STATE    또는 PC 에서 만든 로그인 쿠키
-#   TISTORY_ALERT_CHAT + TELEGRAM_BOT_TOKEN (선택) 실패 알림 받을 텔레그램 채팅
 import html
 import json
 import os
@@ -205,7 +204,7 @@ def is_due(state, now):
 
 
 def alert(msg):
-    """오류 알림. 텔레그램으로는 보내지 않고 Actions 로그에만 남긴다(사용자 요청).
+    """오류 알림. Actions 로그에만 남긴다.
     실행이 실패로 끝나면 깃허브가 메일로 알려 준다."""
     print("[알림] " + msg)
 
@@ -304,32 +303,39 @@ def _ver(name):
     return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
 
 
-def pick_model():
-    """글쓰기 모델: 쓸 수 있는 가장 높은 버전의 Flash (Pro 는 무료 요금제가 없어 제외)."""
-    global _model
-    if _model:
-        return _model
-    fixed = os.environ.get("GEMINI_MODEL", "").strip()
-    if fixed:
-        _model = fixed if fixed.startswith("models/") else "models/" + fixed
-        return _model
+_flash_cache = None
+
+
+def flash_models():
+    """쓸 수 있는 Gemini Flash 모델 목록(좋은 순). 가장 높은 버전 우선, 같은 버전이면 정식판,
+    Lite 는 뒤로. Pro 는 무료 요금제가 없어 뺀다. GEMINI_MODEL 이 있으면 맨 앞에 둔다."""
+    global _flash_cache
+    if _flash_cache is not None:
+        return _flash_cache
     d = gem_req("/models?pageSize=200", timeout=15)
     names = [m["name"] for m in d.get("models", [])
              if "generateContent" in (m.get("supportedGenerationMethods") or [])
              and "gemini" in m.get("name", "") and "flash" in m.get("name", "")
              and not re.search(r"tts|image|live|audio|embedding|robotics|computer",
                                m.get("name", ""))]
-    if not names:
-        raise RuntimeError("쓸 수 있는 Gemini flash 모델 없음")
 
     def rank(n):
-        # 가장 높은 버전 우선(미리보기 포함), 같은 버전이면 정식판, Lite 는 뒤로
         tier = 1 if "flash-lite" not in n else 0
         stable = 0 if re.search(r"preview|exp|thinking", n) else 1
         return (tier, _ver(n), stable)
-    _model = max(names, key=rank)
-    print("Gemini 모델: %s" % _model)
-    return _model
+    names.sort(key=rank, reverse=True)
+    fixed = os.environ.get("GEMINI_MODEL", "").strip()
+    if fixed:
+        names.insert(0, _mname(fixed))
+    if not names:
+        raise RuntimeError("쓸 수 있는 Gemini flash 모델 없음")
+    _flash_cache = names
+    print("Gemini 모델 후보: %s" % ", ".join(n.replace("models/", "") for n in names[:4]))
+    return names
+
+
+def pick_model():
+    return flash_models()[0]
 
 
 def gem_text(d):
@@ -343,12 +349,14 @@ SAFETY = [{"category": c, "threshold": "BLOCK_ONLY_HIGH"} for c in (
     "HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_DANGEROUS_CONTENT")]
 
 
-# 구글 검색(그라운딩)은 무료 요금제에서 Gemini 2.5 Flash/Flash-Lite 만 된다(하루 500회).
-# Gemini 3 이상은 검색이 유료라 무료 키로 부르면 429 가 난다. 그래서 사실 수집은 2.5 Flash,
-# 글쓰기는 쓸 수 있는 가장 높은 버전의 Flash 로 나눈다.
-RESEARCH_MODELS = [m for m in (os.environ.get("GEMINI_RESEARCH_MODEL", "").strip(),
-                               "gemini-2.5-flash", "gemini-2.5-flash-lite") if m]
-FALLBACK_WRITE_MODEL = "gemini-2.5-flash"
+# 사실 수집 방법 두 가지:
+#   (1) Gemini 구글 검색(그라운딩). 새 키는 Gemini 3 이상만 쓸 수 있는데, 3 이상은 검색이
+#       무료 요금제에 없을 수 있다(결제 연결 시 월 5,000회 무료). 한 번 막히면 그 실행에서는 끈다.
+#   (2) 네이버 검색 API(무료, 하루 25,000회)로 최근 기사를 모아 Gemini 에게 정리시킨다.
+#       NAVER_CLIENT_ID / NAVER_CLIENT_SECRET 시크릿이 있을 때. 구글·Bing 뉴스 RSS 는
+#       "비상업적 개인 용도만" 허용이라 광고 붙는 블로그에는 쓰지 않는다.
+_grounding_off = False
+NAVER_NEWS_URL = "https://openapi.naver.com/v1/search/news.json"
 
 
 def _mname(m):
@@ -380,32 +388,96 @@ def gem_call(body, models, timeout=120, tries=2):
     raise RuntimeError("Gemini 실패: %s" % last)
 
 
+RESEARCH_RULES = (
+    "- 최근 2~3일 안의 보도를 우선한다. 날짜, 인물의 직함, 기관명, 숫자를 정확히 적는다.\n"
+    "- 확인된 사실만 쓴다. 추측, 루머, 확인되지 않은 의혹은 '의혹' 이라고 분명히 표시한다.\n"
+    "- 이어서 키워드(인물·사건·지명 등)의 배경 정보를 정리한다.\n"
+    "- 관련 보도를 찾을 수 없거나 무엇을 가리키는지 애매하면 첫 줄에 NO_INFO 라고만 쓴다.\n"
+    "- 형식: 한국어 메모 형식의 글머리표 목록. 15~30줄.")
+
+
 def research(keyword, now):
-    """구글 검색 그라운딩으로 사실만 모은다. (사실 메모, 출처 목록)"""
-    prompt = (
-        "오늘은 %s (한국시간)이다. 한국 실시간 검색어에 '%s' 가 올라왔다.\n"
-        "구글 검색으로 확인해서 이 키워드가 지금 왜 화제인지 정리해라.\n"
-        "- 최근 2~3일 안의 보도를 우선한다. 날짜, 인물의 직함, 기관명, 숫자를 정확히 적는다.\n"
-        "- 확인된 사실만 쓴다. 추측, 루머, 확인되지 않은 의혹은 '의혹' 이라고 분명히 표시한다.\n"
-        "- 이어서 키워드(인물·사건·지명 등)의 배경 정보를 정리한다.\n"
-        "- 관련 보도를 찾을 수 없거나 무엇을 가리키는지 애매하면 첫 줄에 NO_INFO 라고만 쓴다.\n"
-        "- 형식: 한국어 메모 형식의 글머리표 목록. 15~30줄."
-        % (now.strftime("%Y년 %m월 %d일 %H시"), keyword))
+    """(사실 메모, 출처 목록). 구글 검색이 되면 그걸로, 막히면 네이버 뉴스로."""
+    global _grounding_off
+    if not _grounding_off:
+        prompt = ("오늘은 %s (한국시간)이다. 한국 실시간 검색어에 '%s' 가 올라왔다.\n"
+                  "구글 검색으로 확인해서 이 키워드가 지금 왜 화제인지 정리해라.\n%s"
+                  % (now.strftime("%Y년 %m월 %d일 %H시"), keyword, RESEARCH_RULES))
+        body = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "tools": [{"google_search": {}}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192},
+            "safetySettings": SAFETY,
+        }
+        try:
+            d = gem_call(body, flash_models()[:2], tries=1)
+            meta = ((d.get("candidates") or [{}])[0].get("groundingMetadata") or {})
+            sources = [((ch.get("web") or {}).get("title") or "")
+                       for ch in meta.get("groundingChunks") or []]
+            return gem_text(d), [x for x in sources if x]
+        except RuntimeError as e:
+            print("구글 검색 사용 불가 → 이번 실행은 네이버 뉴스로 (%s)" % str(e)[:80])
+            _grounding_off = True
+    return research_naver(keyword, now)
+
+
+def _strip(t):
+    return html.unescape(re.sub(r"<[^>]+>", "", t or "")).strip()
+
+
+def _og_description(url):
+    try:
+        raw = http_get(url, timeout=10)[:400000]
+        m = re.search(rb'charset=["\']?([\w-]+)', raw[:3000], re.I)
+        text = raw.decode((m.group(1).decode() if m else "utf-8"), "replace")
+    except Exception:
+        return ""
+    m = re.search(r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']+)',
+                  text, re.I) or re.search(
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:description', text, re.I)
+    return _strip(m.group(1))[:600] if m else ""
+
+
+def research_naver(keyword, now):
+    cid = os.environ.get("NAVER_CLIENT_ID", "").strip()
+    sec = os.environ.get("NAVER_CLIENT_SECRET", "").strip()
+    if not cid or not sec:
+        raise RuntimeError("구글 검색이 안 되고 NAVER_CLIENT_ID/NAVER_CLIENT_SECRET 도 없음")
+    qs = urllib.parse.urlencode({"query": keyword, "display": 15, "sort": "sim"})
+    d = json.loads(http_get(NAVER_NEWS_URL + "?" + qs, headers={
+        "X-Naver-Client-Id": cid, "X-Naver-Client-Secret": sec}).decode("utf-8"))
+    from email.utils import parsedate_to_datetime
+    cutoff = now - timedelta(days=4)
+    items = []
+    for it in d.get("items") or []:
+        try:
+            when = parsedate_to_datetime(it.get("pubDate", ""))
+        except Exception:
+            continue
+        if when < cutoff:
+            continue
+        items.append((when, _strip(it.get("title")), _strip(it.get("description")),
+                      it.get("originallink") or it.get("link") or ""))
+    if len(items) < 2:
+        return "NO_INFO", []
+    items.sort(key=lambda x: x[0], reverse=True)
+    lines = []
+    for i, (when, title, desc, link) in enumerate(items[:10]):
+        extra = _og_description(link) if i < 4 and link else ""
+        lines.append("[%s] %s\n%s%s" % (when.astimezone(KST).strftime("%m/%d %H:%M"), title,
+                                         desc, ("\n" + extra) if extra and extra not in desc else ""))
+    prompt = ("오늘은 %s (한국시간)이다. 한국 실시간 검색어에 '%s' 가 올라왔다.\n"
+              "아래 최근 기사들만 근거로 이 키워드가 왜 화제인지 정리해라. 기사에 없는 내용은 "
+              "쓰지 않는다(배경 설명은 널리 알려진 사실만 짧게).\n%s\n\n[기사]\n%s"
+              % (now.strftime("%Y년 %m월 %d일 %H시"), keyword, RESEARCH_RULES,
+                 "\n\n".join(lines)))
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "tools": [{"google_search": {}}],
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192},
         "safetySettings": SAFETY,
     }
-    d = gem_call(body, RESEARCH_MODELS)
-    text = gem_text(d)
-    meta = ((d.get("candidates") or [{}])[0].get("groundingMetadata") or {})
-    sources = []
-    for ch in meta.get("groundingChunks") or []:
-        w = ch.get("web") or {}
-        if w.get("title"):
-            sources.append(w["title"])
-    return text, sources
+    text = gem_text(gem_call(body, flash_models()[:3]))
+    return text, [t for _, t, _, _ in items[:10]]
 
 
 WRITE_SCHEMA = {
@@ -464,7 +536,7 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         },
         "safetySettings": SAFETY,
     }
-    text = gem_text(gem_call(body, [pick_model(), FALLBACK_WRITE_MODEL]))
+    text = gem_text(gem_call(body, flash_models()[:3]))
     text = re.sub(r"^```(?:json)?|```$", "", text.strip()).strip()
     return json.loads(text)
 
@@ -713,19 +785,6 @@ def main():
 
     state = load_state()
 
-    if mode == "login":
-        # 핸드폰에서 워크플로를 mode=login 으로 실행 → 텔레그램으로 온 QR 을 카톡으로 스캔
-        import tistory_upload
-        try:
-            tistory_upload.login_only(BLOG)
-        except tistory_upload.LoginExpired as e:
-            alert("티스토리 로그인 실패: %s" % e)
-            sys.exit(2)
-        state["history"] = [h for h in state["history"] if h.get("error") != "login"]
-        save_state(state)
-        tistory_upload.tg_text("✅ 티스토리 로그인 완료. 이제 자동글이 올라갑니다.")
-        return
-
     if not BLOG and mode != "dry":
         print("TISTORY_BLOG 시크릿 없음")
         sys.exit(1)
@@ -747,12 +806,14 @@ def main():
 
     stamp = now.strftime("%Y%m%d_%H%M")
     result = None
+    errors = []
     for rank, kw, src in cands[:MAX_TRIES]:
         try:
             result = generate(kw, rank if src == "signal" else 0, state, now, stamp)
         except Exception as e:
             # 일시 오류(한도·네트워크)일 수 있으니 기록하지 않고 다음 실행 때 다시 시도
             print("   생성 실패: %s" % e)
+            errors.append(str(e)[:200])
             continue
         if result:
             break
@@ -761,7 +822,11 @@ def main():
                                  "keyword": kw, "ok": False, "skipped": True})
     if not result:
         save_state(state)
-        print("이번 실행에서 쓸 키워드를 찾지 못함")
+        if errors:
+            # 오류로 못 쓴 것이므로 실패로 끝내서 깃허브가 메일로 알리게 한다
+            alert("글 생성 실패: %s" % errors[-1])
+            sys.exit(5)
+        print("이번 실행에서 쓸 키워드를 찾지 못함(모두 중복이거나 다루기 부적절)")
         return
 
     print("글 작성 완료 (%d자)" % result["chars"])
@@ -770,12 +835,7 @@ def main():
         render_preview(result["html"], result["title"], result["images"], prev)
         with open(os.path.join(OUT_DIR, "%s_post.json" % stamp), "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=1)
-        # 공개 저장소라 아티팩트로 남기면 누구나 받을 수 있다. 텔레그램으로만 보낸다.
-        import tistory_upload
-        if not tistory_upload.send_document(prev, "미리보기(dry): 파일을 열면 글이 보입니다"):
-            print("미리보기를 받으려면 TELEGRAM_BOT_TOKEN, TISTORY_ALERT_CHAT 시크릿이 필요")
-        if result["images"].get("IMG_CARD"):
-            tistory_upload.send_screenshot(result["images"]["IMG_CARD"], "대표 이미지")
+        # 공개 저장소라 결과물은 어디에도 내보내지 않는다. 글이 만들어지는지만 확인하는 용도.
         return  # dry 는 상태를 바꾸지 않음
 
     import tistory_upload
