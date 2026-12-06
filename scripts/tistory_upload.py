@@ -450,26 +450,48 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             # 2) 본문 넣기. 편집기(TinyMCE)에 직접 넣는다.
             #    [실측 2026-12] HTML 모드의 CodeMirror 에 setValue 한 본문은 저장에 반영되지 않아
             #    사진만 있는 빈 글이 발행됐다. 그래서 편집기 API 로 넣고, 안 되면 HTML 모드로.
-            src = _editor_content(page)
-            tokens = IMG_TOKEN_RE.findall(src) or IMG_TAG_RE.findall(src)
-            if len(tokens) < len(order):
-                raise RuntimeError("에디터에서 사진 코드를 %d개만 찾음(필요 %d)"
-                                   % (len(tokens), len(order)))
-            final = html_body
-            for k, tok in zip(order, tokens[-len(order):] if order else []):
-                final = final.replace("{{%s}}" % k, tok if tok.startswith("<")
-                                      else "<p>%s</p>" % tok)
-            final = re.sub(r"\{\{IMG_[A-Z]+\}\}", "", final)
             probe = _probe_text(html_body)
+
+            def build_final():
+                src = _editor_content(page)
+                tokens = IMG_TOKEN_RE.findall(src) or IMG_TAG_RE.findall(src)
+                if len(tokens) < len(order):
+                    return None
+                f = html_body
+                for k, tok in zip(order, tokens[-len(order):] if order else []):
+                    f = f.replace("{{%s}}" % k, tok if tok.startswith("<") else "<p>%s</p>" % tok)
+                return re.sub(r"\{\{IMG_[A-Z]+\}\}", "", f)
+
+            # 사진 업로드가 아직 끝나지 않았으면 편집기가 "이미지 업로드가 완료된 후 시도해 주세요"
+            # 라며 거부한다. 끝날 때까지 기다렸다가(최대 2분) 다시 넣는다.
             ok = False
-            if page.evaluate("() => !!(window.tinymce && tinymce.activeEditor)"):
-                page.evaluate("""v => { const ed = tinymce.activeEditor;
-                    ed.setContent(v); ed.undoManager && ed.undoManager.add();
-                    ed.setDirty && ed.setDirty(true); ed.fire('change'); ed.fire('input');
-                    ed.save && ed.save(); }""", final)
+            final = None
+            has_mce = page.evaluate("() => !!(window.tinymce && tinymce.activeEditor)")
+            deadline = time.time() + 120
+            while True:
+                final = build_final()
+                if final is None:
+                    if time.time() > deadline:
+                        raise RuntimeError("에디터에서 사진 코드를 다 찾지 못함(필요 %d)" % len(order))
+                    time.sleep(2)
+                    continue
+                if not has_mce:
+                    break
+                try:
+                    page.evaluate("""v => { const ed = tinymce.activeEditor;
+                        ed.setContent(v); ed.undoManager && ed.undoManager.add();
+                        ed.setDirty && ed.setDirty(true); ed.fire('change'); ed.fire('input');
+                        ed.save && ed.save(); }""", final)
+                except Exception as e:
+                    if "업로드" in str(e) and time.time() < deadline:
+                        print("사진 업로드 마무리 대기")
+                        time.sleep(3)
+                        continue
+                    raise
                 time.sleep(1)
                 ok = _content_ok(page, probe, len(order))
                 print("본문 넣기(편집기): %s" % ("확인됨" if ok else "반영 안 됨"))
+                break
             if not ok:
                 _ensure_html_mode(page)
                 page.evaluate("""v => { const cm = document.querySelector('.CodeMirror').CodeMirror;
