@@ -236,7 +236,7 @@ def login_only(blog, headless=True):
             shot = os.path.join(tempfile.gettempdir(), "tistory_login_fail.png")
             try:
                 page.screenshot(path=shot)
-                send_screenshot(shot, "티스토리 로그인 실패: %s" % str(e)[:300])
+                pass   # 오류 캡처는 텔레그램으로 보내지 않음(사용자 요청)
             except Exception:
                 pass
             raise
@@ -498,8 +498,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
         except Exception as e:
             try:
                 page.screenshot(path=shot, full_page=False)
-                send_screenshot(shot, "티스토리 발행 실패: %s\n주소: %s\n창: %s"
-                                % (str(e)[:300], page.url, " / ".join(seen)[:200]))
+                pass   # 오류 캡처는 텔레그램으로 보내지 않음(사용자 요청)
             except Exception:
                 pass
             # 주소 전체는 블로그가 드러나므로 경로만 (공개 저장소 로그)

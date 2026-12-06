@@ -205,19 +205,9 @@ def is_due(state, now):
 
 
 def alert(msg):
-    """실패 알림. TISTORY_ALERT_CHAT 이 있을 때만 보낸다.
-    (공개 채널이 아니라 본인 채팅으로만 보내도록 따로 둔다)"""
+    """오류 알림. 텔레그램으로는 보내지 않고 Actions 로그에만 남긴다(사용자 요청).
+    실행이 실패로 끝나면 깃허브가 메일로 알려 준다."""
     print("[알림] " + msg)
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.environ.get("TISTORY_ALERT_CHAT", "").strip()
-    if not token or not chat:
-        return
-    try:
-        data = urllib.parse.urlencode({"chat_id": chat, "text": msg}).encode()
-        urllib.request.urlopen(
-            "https://api.telegram.org/bot%s/sendMessage" % token, data, timeout=10)
-    except Exception as e:
-        print("텔레그램 알림 실패: %s" % type(e).__name__)
 
 
 # ───────────────────────── 키워드 ─────────────────────────
