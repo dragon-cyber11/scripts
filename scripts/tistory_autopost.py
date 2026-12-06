@@ -370,11 +370,16 @@ def _mname(m):
     return m if m.startswith("models/") else "models/" + m
 
 
+_slow_models = set()
+
+
 def gem_call(body, models, timeout=150, tries=2):
     """models 를 순서대로 시도. 한도·권한·없는 모델·시간 초과면 다음 모델로 넘어간다.
     최신 모델은 오래 '생각'하다 시간 초과가 잦아서 생각 수준을 낮춰 부른다(지원 안 하면 빼고)."""
     last = None
-    for model in [_mname(m) for m in models]:
+    # 이번 실행에서 과부하·시간 초과였던 모델은 뒤로 미룬다
+    order = sorted([_mname(m) for m in models], key=lambda m: m in _slow_models)
+    for model in order:
         b = json.loads(json.dumps(body))
         b.setdefault("generationConfig", {})["thinkingConfig"] = {"thinkingLevel": "low"}
         for i in range(tries):
@@ -389,7 +394,8 @@ def gem_call(body, models, timeout=150, tries=2):
                     del b["generationConfig"]["thinkingConfig"]   # 이 모델은 설정 미지원
                     continue
                 if e.code >= 500:
-                    time.sleep(15 * (i + 1))
+                    _slow_models.add(model)
+                    time.sleep(10)
                     continue
                 if e.code == 429 and "RESOURCE_EXHAUSTED" not in detail and i + 1 < tries:
                     time.sleep(30)
@@ -398,6 +404,7 @@ def gem_call(body, models, timeout=150, tries=2):
             except Exception as e:
                 last = e
                 print("Gemini 오류 (%s): %s → 다음 모델" % (model, e))
+                _slow_models.add(model)
                 break   # 시간 초과는 같은 모델로 다시 해도 또 느리다
     raise RuntimeError("Gemini 실패: %s" % last)
 

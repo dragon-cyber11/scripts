@@ -181,21 +181,72 @@ def _editor_image_count(page):
     }""")
 
 
+def _smart_click(page, selector, timeout=5000):
+    """보통 클릭을 해 보고, 화면에 안 보여서(툴바 접힘 등) 안 되면 페이지 스크립트로 누른다."""
+    loc = page.locator(selector).first
+    try:
+        loc.click(timeout=timeout)
+        return True
+    except Exception:
+        pass
+    try:
+        return bool(page.evaluate(
+            "s => { const e = document.querySelector(s); if (!e) return false; e.click(); return true; }",
+            selector))
+    except Exception:
+        return False
+
+
+def dump_ui(page, why):
+    """구조 확인용: 버튼·입력칸의 id/class/aria-label 만 로그에 남긴다(글 내용·계정 정보는 안 찍음)."""
+    try:
+        info = page.evaluate(r"""() => {
+            const out = [];
+            const pick = e => [e.tagName.toLowerCase(), e.id || '', (e.className && e.className.baseVal === undefined ? e.className : '').toString().slice(0, 50),
+                               e.getAttribute('aria-label') || '', e.getAttribute('type') || '',
+                               e.offsetParent !== null ? 'V' : 'h'].join('|');
+            document.querySelectorAll('button, input[type=file], [id*=attach], [id*=editor-mode], [id*=publish], [role=menuitem]')
+                .forEach(e => { if (out.length < 80) out.push(pick(e)); });
+            return out;
+        }""")
+        print("[UI 구조 %s] 창 크기 %s" % (why, page.viewport_size))
+        for line in info:
+            print("   " + line)
+    except Exception as e:
+        print("UI 구조 확인 실패: %s" % type(e).__name__)
+
+
+FILE_INPUTS = ['input#attach-image', 'input[type="file"][accept*="image"]', 'input[type="file"]']
+
+
 def _upload_image(page, path):
     before = _editor_image_count(page)
-    inp = _first_visible(page, ['input#attach-image', 'input[type="file"][accept*="image"]',
-                                'input[type="file"]'])
+    inp = _first_visible(page, FILE_INPUTS)
     if inp is None:
-        # 첨부 메뉴를 열어야 입력칸이 생기는 경우
-        btn = _first_visible(page, ["#attach-layer-btn", 'button[aria-label="첨부"]'])
-        if btn is not None:
-            btn.click()
-            time.sleep(0.8)
-        inp = _first_visible(page, ['input#attach-image', 'input[type="file"][accept*="image"]',
-                                    'input[type="file"]'], timeout=5000)
+        # 첨부 메뉴를 열어야 입력칸이 생기는 경우. 툴바가 접혀 버튼이 안 보여도 누른다.
+        for sel in ("#attach-layer-btn", 'button[aria-label*="첨부"]'):
+            if page.locator(sel).count() and _smart_click(page, sel):
+                time.sleep(1)
+                break
+        inp = _first_visible(page, FILE_INPUTS, timeout=4000)
     if inp is None:
+        # 메뉴의 '사진'을 누르면 파일 선택 창이 뜨는 구조
+        for sel in ("#attach-image", '[aria-label*="사진"]', 'text=사진'):
+            if not page.locator(sel).count():
+                continue
+            try:
+                with page.expect_file_chooser(timeout=6000) as fc:
+                    page.locator(sel).first.click(timeout=4000, force=True)
+                fc.value.set_files(path)
+                inp = True
+                break
+            except Exception:
+                continue
+    if inp is None:
+        dump_ui(page, "사진 첨부")
         raise RuntimeError("사진 첨부 입력칸을 찾지 못함")
-    inp.set_input_files(path)
+    if inp is not True:
+        inp.set_input_files(path)
     deadline = time.time() + 90
     while time.time() < deadline:
         if _editor_image_count(page) > before:
@@ -208,9 +259,9 @@ def _ensure_html_mode(page):
     cm = page.locator(".CodeMirror")
     if cm.count() and cm.first.is_visible():
         return
-    page.locator("#editor-mode-layer-btn-open").click()
+    _smart_click(page, "#editor-mode-layer-btn-open")
     time.sleep(0.5)
-    page.locator("#editor-mode-html").click()   # 확인 창은 dialog 핸들러가 '확인'
+    _smart_click(page, "#editor-mode-html")   # 확인 창은 dialog 핸들러가 '확인'
     page.wait_for_selector(".CodeMirror", state="visible", timeout=20000)
     time.sleep(0.5)
 
@@ -219,7 +270,7 @@ def _set_category(page, category):
     if not category:
         return
     try:
-        page.locator("#category-btn").click(timeout=5000)
+        _smart_click(page, "#category-btn")
         time.sleep(0.5)
         items = page.locator("#category-list [role=option], #category-list .mce-menu-item, "
                              "#category-list li, #category-list div")
@@ -274,7 +325,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
         browser = p.chromium.launch(headless=headless, args=["--lang=ko-KR"])
         ctx = browser.new_context(storage_state=state, locale="ko-KR",
                                   timezone_id="Asia/Seoul", user_agent=UA,
-                                  viewport={"width": 1400, "height": 1000})
+                                  viewport={"width": 1920, "height": 1080})
         page = ctx.new_page()
         seen = []
 
@@ -343,7 +394,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             _set_tags(page, tags)
 
             # 4) 완료 → 공개 설정 → 발행
-            page.locator("#publish-layer-btn").click()
+            _smart_click(page, "#publish-layer-btn")
             time.sleep(1.5)
             vid = VIS_IDS.get(visibility, "open0")
             radio = page.locator("#" + vid)
@@ -352,7 +403,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             else:
                 page.get_by_text(VIS_TEXT.get(visibility, "비공개"), exact=True).first.click()
             time.sleep(0.5)
-            page.locator("#publish-btn").click()
+            _smart_click(page, "#publish-btn")
             page.wait_for_url(lambda u: "/manage/newpost" not in u, timeout=60000)
             time.sleep(2)
             url = _find_post_url(page, blog)
@@ -361,6 +412,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
         except LoginExpired:
             raise
         except Exception as e:
+            dump_ui(page, "실패 시점")
             # 주소 전체는 블로그가 드러나므로 경로만 (공개 저장소 로그)
             print("현재 화면: %s / 확인창: %s"
                   % (urllib.parse.urlsplit(page.url).path, seen))
