@@ -75,14 +75,15 @@ CATEGORY = os.environ.get("TISTORY_CATEGORY", "실시간 이슈").strip()
 STATE_PATH = os.path.join(".state", "posted.enc")
 OUT_DIR = "out"
 
-# 하루 발행 시각(한국시간). 07:10 부터 1시간 간격 15개, 마지막 21:10.
+# 하루 발행 시각(한국시간). 06:00 부터 1시간 간격 15개, 마지막 20:00.
+# 늦게 시작했거나 오류로 밀리면 자정 전까지 간격을 좁혀 15개를 채운다.
 # 정시·30분은 깃허브 예약이 몰리는 시각이라 피했다.
-SLOTS = [(h, 10) for h in range(7, 22)]
+SLOTS = [(h, 0) for h in range(6, 21)]
 DAILY_MAX = len(SLOTS)
-LATE_HOUR = 23            # 이 시각이 넘으면 밀린 글은 포기(밤늦게 몰아 올리지 않음)
 MIN_CHARS = 1500          # 이보다 짧으면 한 번 늘려 달라고 함(기존 글은 2,500자 안팎)
 TARGET_CHARS = 2000
-MIN_GAP_MINUTES = 35      # 글과 글 사이 최소 간격(밀린 글 따라잡을 때도). 20분마다 깨므로 실제 40분
+MIN_GAP_MINUTES = 35      # 평소 글과 글 사이 최소 간격
+CATCHUP_GAP_MINUTES = 15  # 밀린 글을 자정 전까지 채워야 할 때 줄일 수 있는 최소 간격
 REPEAT_HOURS = 48         # 같은 키워드는 이 시간 안에 다시 안 씀
 MAX_TRIES = 5             # 한 번 실행에서 skip 되면 다음 키워드로 넘어가는 최대 횟수
 HISTORY_MAX = 600
@@ -184,13 +185,15 @@ def is_due(state, now):
     if done >= DAILY_MAX or done >= due:
         print("지금은 올릴 차례 아님")
         return False
-    if now.hour >= LATE_HOUR:
-        print("늦은 시각이라 밀린 글은 건너뜀")
-        return False
-    # 밀린 글을 따라잡을 때도 몰아 올리지 않게 최소 간격을 둔다
+    # 글 사이 간격: 평소 35분. 밀려서 이 속도로는 자정까지 15개를 못 채우면
+    # 남은 시간을 남은 개수로 나눈 만큼(최소 15분)으로 좁힌다.
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    left_min = (midnight - now).total_seconds() / 60
+    gap = max(CATCHUP_GAP_MINUTES,
+              min(MIN_GAP_MINUTES, left_min / max(1, DAILY_MAX - done) - 5))
     last_ok = max([h.get("ts", 0) for h in state["history"] if h.get("ok")] or [0])
-    if now.timestamp() - last_ok < MIN_GAP_MINUTES * 60:
-        print("직전 글과 %d분이 안 지나서 쉼" % MIN_GAP_MINUTES)
+    if now.timestamp() - last_ok < gap * 60:
+        print("직전 글과 %d분이 안 지나서 쉼" % gap)
         return False
     # 로그인 실패 뒤에는 3시간 쉰다(20분마다 카카오톡 승인 요청이 가지 않게).
     # 그 전에 다시 하려면 mode=login 으로 직접 실행하면 된다.
@@ -599,7 +602,11 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "   - '그러나/하지만/반면' 같은 접속어를 문단 첫머리에 연달아 쓰지 않는다.\n"
         "   - '실시간 이슈로 떠올랐다, 이목이 집중된다' 같은 뻔한 마무리 문장을 넣지 않는다.\n"
         "   - 한 문장은 되도록 70자 안팎으로 짧게 끊는다.\n"
-        "4. title: 검색에 잘 걸리도록 키워드를 앞쪽에 넣은 25~40자 제목. 낚시성 표현 금지.\n"
+        "4. title: 사람들이 눌러 보고 싶어지는 25~40자 제목. 네가 판단해서 가장 잘 읽힐 형태로 짓는다.\n"
+        "   - 검색에 걸리도록 short_keyword(질문 문장 그대로 말고)를 앞쪽에 넣는다.\n"
+        "   - 독자가 가장 궁금해할 핵심(누가·왜·얼마·어떻게 되나)을 드러내거나 궁금증을 남긴다.\n"
+        "     구체적인 숫자·발언·결과, '이유', '총정리', '?' 등을 상황에 맞게 쓴다.\n"
+        "   - 본문에 없는 내용, 사실과 다른 과장, '충격·경악·결국 터졌다' 같은 낚시 표현은 쓰지 않는다.\n"
         "5. subtitle: 핵심을 한 줄로 요약한 부제(20~40자).\n"
         "6. body: 지금 화제가 된 이유를 설명하는 문단 4~5개. 문단마다 2~4문장.\n"
         "   중요한 이름이나 숫자는 **굵게** 표시할 수 있다(문단당 최대 2곳).\n"
