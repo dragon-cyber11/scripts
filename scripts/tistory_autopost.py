@@ -422,7 +422,9 @@ RESEARCH_RULES = (
     "- 이어서 키워드(인물·사건·지명 등)의 배경 정보를 정리한다.\n"
     "- 관련 보도를 찾을 수 없거나 무엇을 가리키는지 애매하면 첫 줄에 NO_INFO 라고만 쓴다.\n"
     "- 숫자, 날짜, 발언(인용), 경과, 각계 반응, 관련 제도·배경, 앞으로의 일정까지 빠짐없이 모은다.\n"
-    "- 형식: 한국어 메모 형식의 글머리표 목록. 자료가 많으면 30~60줄까지 자세히.")
+    "- 형식: 한국어 메모 형식의 글머리표 목록. '무슨 일 / 경과 / 숫자·일정 / 발언 / 반응 / 배경'\n"
+    "  으로 묶어서, 검색 결과에 있는 구체적인 내용은 하나도 버리지 말고 적는다.\n"
+    "  자료가 충분하면 40~70줄(3,000자 이상)이 되어도 좋다. 이 메모가 글의 유일한 재료다.")
 
 
 def research(keyword, now):
@@ -650,8 +652,15 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "safetySettings": SAFETY,
     }
     def ask(b):
-        t = gem_text(gem_call(b, flash_models()[:6], timeout=240))
-        return t, json.loads(re.sub(r"^```(?:json)?|```$", "", t.strip()).strip())
+        last = None
+        for _ in range(2):   # JSON 이 잘려 오면 한 번 더
+            t = gem_text(gem_call(b, flash_models()[:6], timeout=240))
+            try:
+                return t, parse_json(t)
+            except ValueError as e:
+                last = e
+                print("   JSON 형식 오류, 다시 요청")
+        raise last
 
     text, post = ask(body)
     n = sum(len(x) for x in (post.get("body") or []) + (post.get("background") or []))
@@ -678,6 +687,17 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
     return post
 
 
+def parse_json(t):
+    t = re.sub(r"^```(?:json)?|```$", "", t.strip()).strip()
+    try:
+        return json.loads(t)
+    except ValueError:
+        a, b = t.find("{"), t.rfind("}")
+        if a >= 0 and b > a:
+            return json.loads(t[a:b + 1])
+        raise
+
+
 POLISH_FIELDS = ("title", "subtitle", "body", "background_heading", "background")
 
 
@@ -694,7 +714,7 @@ def polish(post, body, facts):
         "- 과장된 꾸밈말, 번역투, 지나치게 긴 문장, 어색한 단어 선택을 자연스러운 한국어로 고친다.\n"
         "- 사실(이름, 숫자, 날짜, 발언 내용)은 바꾸거나 더하지 않는다.\n"
         "- 아래 [사실 메모]로 뒷받침되지 않는 추측·짐작 문장(인물의 성격, 관계, 앞으로의 기대 등)은 뺀다.\n"
-        "- 그 밖에는 전체 길이를 원래와 비슷하게 유지한다.\n"
+        "- 그 밖에는 문장을 줄이거나 요약하지 말고 전체 길이를 원래와 같게 유지한다.\n"
         "- 같은 키를 가진 JSON 으로만 출력한다.\n\n[사실 메모]\n%s\n\n[글]\n%s"
         % (facts, json.dumps(draft, ensure_ascii=False))}]}]
     req["generationConfig"] = dict(body["generationConfig"], temperature=0.4,
@@ -704,7 +724,7 @@ def polish(post, body, facts):
         "required": list(POLISH_FIELDS)})
     try:
         t = gem_text(gem_call(req, flash_models()[:6], timeout=240))
-        new = json.loads(re.sub(r"^```(?:json)?|```$", "", t.strip()).strip())
+        new = parse_json(t)
         if all(new.get(k) for k in POLISH_FIELDS) and size(new) >= max(900, size(post) * 0.7):
             print("   다듬기 완료 (%d자 → %d자)" % (size(post), size(new)))
             return dict(post, **{k: new[k] for k in POLISH_FIELDS})
