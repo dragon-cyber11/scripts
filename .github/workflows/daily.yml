@@ -3,8 +3,8 @@
 #   올리기   : scripts/tistory_upload.py    (크로미움으로 글쓰기 화면 조작)
 #
 # 발행 시각(한국시간): 06:00 부터 1시간 간격 15개 (마지막 20:00). 밀리면 자정 전까지 채움. 스크립트의 SLOTS 참고.
-# 20분마다 깨어나서 "올릴 차례인가"만 먼저 보고, 차례일 때만 크로미움을 설치해 올린다.
-# 예약이 밀리면 다음에 깨어날 때 따라잡되, 글 사이 간격은 최소 35분(실제 40분)을 지킨다.
+# 실행 하나가 끝나면 다음 글 차례에 맞춰 다음 실행을 직접 띄운다(이어달리기).
+# 예약 실행(cron)은 사슬이 끊겼을 때 다시 잇는 용도로만 쓴다.
 #
 # [공개 저장소 주의]
 #   블로그 주소·이름은 코드에 적지 않고 시크릿으로 받는다(로그에서도 *** 로 가려짐).
@@ -33,9 +33,6 @@ permissions:
   contents: write
   actions: write     # 이어달리기(다음 실행 예약)에 필요
 
-concurrency:
-  group: daily
-  cancel-in-progress: false
 
 env:
   TISTORY_CATEGORY: 실시간 이슈
@@ -45,9 +42,34 @@ env:
   TISTORY_STATE_KEY: ${{ secrets.TISTORY_STATE_KEY }}
 
 jobs:
+  # 깃허브 예약 실행(cron)은 몇 시간씩 건너뛰기도 해서 직접 글을 올리지 않고,
+  # "이어달리기 사슬"이 끊겼을 때 다시 잇는 역할만 한다.
+  watchdog:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restart chain if stopped
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=0
+          for st in in_progress queued waiting pending; do
+            c=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?event=workflow_dispatch&status=$st&per_page=1" --jq .total_count)
+            n=$((n + c))
+          done
+          if [ "$n" != "0" ]; then echo "사슬이 살아 있음"; exit 0; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/dispatches" \
+            -f ref=main -f 'inputs[mode]=normal'
+          echo "사슬이 끊겨 있어 다시 시작함"
+
   post:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    concurrency:
+      group: daily
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -127,12 +149,11 @@ jobs:
           done
           echo "상태 저장 실패 (다음 실행에서 재시도)"
 
-  # 깃허브 예약 실행(cron)은 새 저장소에서 한동안 안 돌거나 크게 밀릴 때가 있다.
-  # 최근 2시간 동안 예약 실행이 한 번도 없었으면, 다음 글 차례까지 기다렸다가
-  # 다음 실행을 직접 띄운다. 예약 실행이 제대로 돌기 시작하면 저절로 멈춘다.
+  # 이어달리기: 다음 글 차례까지 기다렸다가(최대 40분) 다음 실행을 직접 띄운다.
+  # 사슬이 두 개 생기면(수동 실행 등) 먼저 깬 쪽이 양보해서 하나로 합쳐진다.
   relay:
     needs: post
-    if: always() && github.event.inputs.mode != 'dry'
+    if: always() && github.event_name == 'workflow_dispatch' && github.event.inputs.mode != 'dry'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -144,9 +165,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COOKIE: ${{ secrets.TISTORY_COOKIE }}
         run: |
-          since=$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ)
-          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=schedule&created=%3E$since&per_page=1" --jq .total_count)
-          if [ "$n" != "0" ]; then echo "예약 실행이 돌고 있어 이어달리기 안 함"; exit 0; fi
           git fetch -q origin main && git reset -q --hard origin/main
           python3 -m pip install --quiet --break-system-packages cryptography \
             || python3 -m pip install --quiet cryptography
@@ -154,6 +172,13 @@ jobs:
           case "$w" in ''|*[!0-9]*) w=40;; esac
           echo "다음 실행까지 ${w}분 대기"
           sleep $((w * 60 + 30))
+          others=0
+          for st in in_progress queued waiting pending; do
+            c=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?event=workflow_dispatch&status=$st&per_page=50" \
+                  --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID)] | length")
+            others=$((others + c))
+          done
+          if [ "$others" != "0" ]; then echo "다른 사슬이 돌고 있어 여기서 멈춤"; exit 0; fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/dispatches" \
             -f ref=main -f 'inputs[mode]=normal'
           echo "다음 실행을 띄움"
