@@ -394,6 +394,7 @@ _slow_models = set()
 
 # ───────────── Claude (ANTHROPIC_API_KEY 시크릿이 있으면 Gemini 대신 사용) ─────────────
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "").strip() or "claude-sonnet-5-5"
+CLAUDE_MAX_TOKENS = int(os.environ.get("CLAUDE_MAX_TOKENS", "7500"))
 _claude = None
 
 
@@ -439,7 +440,9 @@ def claude_call(body, effort="medium"):
         oc["format"] = {"type": "json_schema", "schema": _claude_schema(gc["responseSchema"])}
     # 안전 필터에 걸리면 서버가 다른 모델로 한 번 더 시도(fallbacks)
     with _claude.beta.messages.stream(
-        model=CLAUDE_MODEL, max_tokens=32000, messages=msgs, output_config=oc,
+        # 낮은 요금 등급은 분당 출력 한도가 8,000 토큰이라 max_tokens 를 그 안으로 둔다
+        # (한도 계산에 max_tokens 가 쓰여서, 크게 잡으면 바로 429 가 난다)
+        model=CLAUDE_MODEL, max_tokens=CLAUDE_MAX_TOKENS, messages=msgs, output_config=oc,
         betas=["server-side-fallback-2026-07-01"], fallbacks="default",
     ) as stream:
         msg = stream.get_final_message()
@@ -460,7 +463,12 @@ def gem_call(body, models, timeout=150, tries=2, effort="medium"):
         try:
             return claude_call(body, effort=effort)
         except anthropic.APIStatusError as e:
-            raise RuntimeError("Claude HTTP %s: %s" % (e.status_code, str(e)[:200]))
+            msg = ""
+            try:
+                msg = (e.body or {}).get("error", {}).get("message", "")
+            except Exception:
+                pass
+            raise RuntimeError("Claude HTTP %s: %s" % (e.status_code, (msg or str(e))[:300]))
         except anthropic.APIConnectionError as e:
             raise RuntimeError("Claude 연결 실패: %s" % e)
     return gemini_call(body, models, timeout=timeout, tries=tries)
