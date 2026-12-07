@@ -423,7 +423,11 @@ def claude_call(body, effort="medium"):
     global _claude
     import anthropic
     if _claude is None:
-        _claude = anthropic.Anthropic(max_retries=4, timeout=600)
+        # 붙여넣을 때 딸려 온 공백·줄바꿈·따옴표가 있으면 헤더 오류(LocalProtocolError)가 난다
+        key = re.sub(r"\s+", "", os.environ.get("ANTHROPIC_API_KEY", "")).strip("'\"")
+        if not key.isascii():
+            raise RuntimeError("ANTHROPIC_API_KEY 에 영문·숫자가 아닌 글자가 섞여 있음")
+        _claude = anthropic.Anthropic(api_key=key, max_retries=4, timeout=600)
     msgs = []
     for c in body.get("contents", []):
         role = "assistant" if c.get("role") == "model" else "user"
