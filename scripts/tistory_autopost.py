@@ -1098,6 +1098,10 @@ def main():
         print("발행 완료")
     except tistory_upload.LoginExpired as e:
         # 로그인 문제는 글을 올리기 전에 실패한 것이라 중복 위험이 없다 → 키워드를 막지 않음
+        prev = [h for h in state["history"] if h.get("error") == "login" and h.get("cookie")]
+        if prev:
+            print("시크릿 쿠키: 지난 로그인 실패 때와 %s" %
+                  ("같은 값" if prev[-1]["cookie"] == cookie_id() else "다른 값(새로 넣은 값도 안 됨)"))
         entry.update(ok=False, error="login", keyword="", cookie=cookie_id())
         alert("티스토리 로그인 실패: %s" % e)
         state["history"].append(entry)
