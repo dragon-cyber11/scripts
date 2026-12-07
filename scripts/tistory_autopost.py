@@ -398,8 +398,11 @@ CLAUDE_MAX_TOKENS = int(os.environ.get("CLAUDE_MAX_TOKENS", "7500"))
 _claude = None
 
 
+_claude_off = False
+
+
 def use_claude():
-    return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+    return not _claude_off and bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
 
 
 def _claude_schema(sch):
@@ -458,8 +461,24 @@ def claude_call(body, effort="medium"):
 
 
 def gem_call(body, models, timeout=150, tries=2, effort="medium"):
+    global _claude_off, _flash_cache
     if use_claude():
-        import anthropic
+        try:
+            return claude_call_checked(body, effort)
+        except RuntimeError as e:
+            # Claude 가 막히면(크레딧·한도 등) 이번 실행은 Gemini 로 이어서 쓴다
+            if not os.environ.get("GEMINI_API_KEY", "").strip():
+                raise
+            print("   Claude 사용 불가 → 이번 실행은 Gemini 로: %s" % str(e)[:120])
+            _claude_off, _flash_cache = True, None
+            body = dict(body, contents=[dict(c) for c in body.get("contents", [])])
+            return gemini_call(body, flash_models()[:6], timeout=timeout, tries=tries)
+    return gemini_call(body, models, timeout=timeout, tries=tries)
+
+
+def claude_call_checked(body, effort):
+    import anthropic
+    if True:
         try:
             return claude_call(body, effort=effort)
         except anthropic.APIStatusError as e:
@@ -479,7 +498,6 @@ def gem_call(body, models, timeout=150, tries=2, effort="medium"):
             raise RuntimeError("Claude HTTP %s: %s" % (e.status_code, (msg or str(e))[:300]))
         except anthropic.APIConnectionError as e:
             raise RuntimeError("Claude 연결 실패: %s" % e)
-    return gemini_call(body, models, timeout=timeout, tries=tries)
 
 
 def gemini_call(body, models, timeout=150, tries=2):
