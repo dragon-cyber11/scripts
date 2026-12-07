@@ -213,9 +213,9 @@ def is_due(state, now):
            for h in state["history"]):
         print("24시간 안에 본문 없는 글이 발행된 적이 있어 멈춤(코드 확인 필요)")
         return False
-    if any(h.get("error") == "gen" and now.timestamp() - h.get("ts", 0) < 3600
+    if any(h.get("error") == "gen" and now.timestamp() - h.get("ts", 0) < 1200
            for h in state["history"]):
-        print("1시간 안에 글 생성 오류가 있어 쉼")
+        print("20분 안에 글 생성 오류가 있어 쉼")
         return False
     # 연속 실패로 계속 재시도하지 않게, 최근 실패 직후 20분은 쉼
     if any(not h.get("ok") and not h.get("skipped")
@@ -472,7 +472,7 @@ def gem_call(body, models, timeout=150, tries=2, effort="medium"):
             print("   Claude 사용 불가 → 이번 실행은 Gemini 로: %s" % str(e)[:120])
             _claude_off, _flash_cache = True, None
             body = dict(body, contents=[dict(c) for c in body.get("contents", [])])
-            return gemini_call(body, flash_models()[:6], timeout=timeout, tries=tries)
+            return gemini_call(body, flash_models()[:12], timeout=timeout, tries=tries)
     return gemini_call(body, models, timeout=timeout, tries=tries)
 
 
@@ -622,7 +622,7 @@ def research_tavily(keyword, now):
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 16384},
         "safetySettings": SAFETY,
     }
-    text = gem_text(gem_call(body, flash_models()[:6], effort="low"))
+    text = gem_text(gem_call(body, flash_models()[:12], effort="low"))
     return text, [t for _, t, _ in items[:10]]
 
 
@@ -681,7 +681,7 @@ def research_naver(keyword, now):
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 16384},
         "safetySettings": SAFETY,
     }
-    text = gem_text(gem_call(body, flash_models()[:6], effort="low"))
+    text = gem_text(gem_call(body, flash_models()[:12], effort="low"))
     return text, [t for _, t, _, _ in items[:10]]
 
 
@@ -774,7 +774,7 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
     def ask(b):
         last = None
         for _ in range(2):   # JSON 이 잘려 오면 한 번 더
-            d = gem_call(b, flash_models()[:6], timeout=240)
+            d = gem_call(b, flash_models()[:12], timeout=240)
             t = gem_text(d)
             try:
                 return t, parse_json(t)
@@ -804,8 +804,8 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
                 post = post2
         except Exception as e:
             print("   늘리기 실패, 처음 글 사용: %s" % type(e).__name__)
-    if not post.get("skip") and not use_claude():
-        # Claude 는 처음부터 규칙을 잘 지켜서 다듬기 단계를 건너뛴다(비용 절반 가까이 절약)
+    if not post.get("skip") and os.environ.get("POLISH", "") == "1":
+        # 다듬기는 요청을 한 번 더 써서 기본은 끈다(무료 한도·비용 절약). POLISH=1 이면 켬
         post = polish(post, body, facts)
     return post
 
@@ -846,7 +846,7 @@ def polish(post, body, facts):
         "properties": {k: WRITE_SCHEMA["properties"][k] for k in POLISH_FIELDS},
         "required": list(POLISH_FIELDS)})
     try:
-        t = gem_text(gem_call(req, flash_models()[:6], timeout=240, effort="low"))
+        t = gem_text(gem_call(req, flash_models()[:12], timeout=240, effort="low"))
         new = parse_json(t)
         if all(new.get(k) for k in POLISH_FIELDS) and size(new) >= max(900, size(post) * 0.7):
             print("   다듬기 완료 (%d자 → %d자)" % (size(post), size(new)))
