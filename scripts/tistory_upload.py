@@ -100,6 +100,13 @@ def load_state_dict():
     return None
 
 
+def _clean_state(state):
+    """티스토리·카카오 쿠키만 남긴다(TSSESSION 은 여러 개여도 모두 남겨 다음에 하나씩 시도)."""
+    keep = [c for c in state.get("cookies", [])
+            if c.get("domain", "").lstrip(".").endswith(("tistory.com", "kakao.com"))]
+    return {"cookies": keep, "origins": []}
+
+
 def save_state_dict(state):
     """키가 있을 때만 암호화해서 저장. 다음 실행이 이어 쓴다(커밋은 워크플로가)."""
     c = _cipher()
@@ -420,14 +427,29 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
                       % blog, wait_until="domcontentloaded", timeout=60000)
             time.sleep(2)
             if _is_login_page(page.url):
-                # 저장된(암호화) 쿠키가 만료됐는데 시크릿 쿠키를 새로 넣어 둔 경우 그걸로 다시 시도
+                # 티스토리는 로그인 쿠키(TSSESSION)를 새 값으로 바꿔 주기도 해서, 저장된 상태에
+                # 옛 값과 새 값이 같이 들어 있을 수 있다(그러면 옛 값 때문에 로그인 화면으로 감).
+                # 후보 값을 하나씩만 넣어 보며 되는 것을 찾는다. 마지막 후보는 시크릿 쿠키.
+                base = [c for c in (state or {}).get("cookies", []) if c.get("name") != "TSSESSION"]
+                cands = [c for c in (state or {}).get("cookies", []) if c.get("name") == "TSSESSION"]
+                cands.sort(key=lambda c: -(c.get("expires") or 0))
                 sec = secret_state()
                 if sec and sec.get("cookies"):
-                    print("저장된 로그인 만료 → 시크릿의 쿠키로 다시 시도")
-                    ctx.add_cookies(sec["cookies"])
+                    cands += [c for c in sec["cookies"] if c.get("name") == "TSSESSION"]
+                seen_v = set()
+                for i, ck in enumerate(cands):
+                    if ck["value"] in seen_v:
+                        continue
+                    seen_v.add(ck["value"])
+                    ctx.clear_cookies()
+                    ctx.add_cookies(base + [dict(ck, domain=".tistory.com", path="/")])
                     page.goto("https://%s.tistory.com/manage/newpost/?type=post&returnURL=ENTRY"
                               % blog, wait_until="domcontentloaded", timeout=60000)
                     time.sleep(2)
+                    if not _is_login_page(page.url):
+                        print("로그인 됨(후보 %d/%d)" % (i + 1, len(cands)))
+                        save_state_dict(_clean_state(ctx.storage_state()))
+                        break
             if _is_login_page(page.url):
                 # 그래도 안 되면 카카오 로그인 유지 상태로 시도
                 print("로그인 필요 → 카카오 로그인 시도")
@@ -532,7 +554,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             page.wait_for_url(lambda u: "/manage/newpost" not in u, timeout=60000)
             time.sleep(2)
             url = _find_post_url(page, blog)
-            save_state_dict(ctx.storage_state())   # 갱신된 쿠키를 이어 쓰도록 저장
+            save_state_dict(_clean_state(ctx.storage_state()))   # 갱신된 쿠키를 이어 쓰도록 저장
             # 발행된 글을 열어 본문이 실제로 들어갔는지 확인
             if url and visibility == "public":
                 try:
