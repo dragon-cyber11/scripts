@@ -468,6 +468,14 @@ def gem_call(body, models, timeout=150, tries=2, effort="medium"):
                 msg = (e.body or {}).get("error", {}).get("message", "")
             except Exception:
                 pass
+            try:
+                h = e.response.headers
+                info = {k: v for k, v in h.items()
+                        if k.lower().startswith("anthropic-ratelimit") or k.lower() == "retry-after"}
+                print("   Claude 한도 정보: %s" % json.dumps(info, ensure_ascii=False))
+                print("   Claude 응답: %s" % e.response.text[:300])
+            except Exception:
+                pass
             raise RuntimeError("Claude HTTP %s: %s" % (e.status_code, (msg or str(e))[:300]))
         except anthropic.APIConnectionError as e:
             raise RuntimeError("Claude 연결 실패: %s" % e)
