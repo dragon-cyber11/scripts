@@ -436,6 +436,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
                 sec = secret_state()
                 if sec and sec.get("cookies"):
                     cands += [c for c in sec["cookies"] if c.get("name") == "TSSESSION"]
+                print("저장된 로그인 안 됨 → 쿠키 후보 %d개 시도" % len(cands))
                 seen_v = set()
                 for i, ck in enumerate(cands):
                     if ck["value"] in seen_v:
@@ -554,7 +555,12 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             page.wait_for_url(lambda u: "/manage/newpost" not in u, timeout=60000)
             time.sleep(2)
             url = _find_post_url(page, blog)
-            save_state_dict(_clean_state(ctx.storage_state()))   # 갱신된 쿠키를 이어 쓰도록 저장
+            st_now = _clean_state(ctx.storage_state())
+            before_v = {c["value"] for c in (state or {}).get("cookies", []) if c.get("name") == "TSSESSION"}
+            now_v = [c for c in st_now["cookies"] if c.get("name") == "TSSESSION"]
+            print("로그인 쿠키 %d개, 새로 받은 것 %d개"
+                  % (len(now_v), sum(1 for c in now_v if c["value"] not in before_v)))
+            save_state_dict(st_now)   # 갱신된 쿠키를 이어 쓰도록 저장
             # 발행된 글을 열어 본문이 실제로 들어갔는지 확인
             if url and visibility == "public":
                 try:
