@@ -18,7 +18,8 @@ Settings → Secrets and variables → Actions → New repository secret
 |---|---|---|
 | `TISTORY_BLOG` | 블로그 주소 앞부분 (`xxx.tistory.com`의 `xxx`) | 예 |
 | `TISTORY_BLOG_TITLE` | 블로그 이름. 마무리 문구와 대표 이미지에 들어감 | 아니요 |
-| `GEMINI_API_KEY` | Gemini API 키 | 예 |
+| `ANTHROPIC_API_KEY` | Claude API 키. 넣으면 글쓰기를 Claude Sonnet 으로 함(유료) | 아니요 |
+| `GEMINI_API_KEY` | Gemini API 키. Claude 키가 없을 때 사용 | Claude 키가 없으면 예 |
 | `TISTORY_COOKIE` | 크롬에서 티스토리 로그인 → F12 → Application → Cookies → `https://www.tistory.com` → `TSSESSION`의 Value | 예 |
 | `TISTORY_STATE_KEY` | 아무 긴 문자열(16자 이상). 발행 기록과 로그인 정보를 암호화하는 열쇠 | 예 |
 | `TAVILY_API_KEY` | app.tavily.com 무료 키(월 1,000회). 최근 기사를 여기서 모음 | 예 |

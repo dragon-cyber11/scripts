@@ -106,8 +106,8 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q fonts-noto-cjk
-          python3 -m pip install --quiet --break-system-packages pillow playwright cryptography \
-            || python3 -m pip install --quiet pillow playwright cryptography
+          python3 -m pip install --quiet --break-system-packages pillow playwright cryptography anthropic \
+            || python3 -m pip install --quiet pillow playwright cryptography anthropic
           if [ "${{ steps.due.outputs.mode }}" != "dry" ]; then
             python3 -m playwright install --with-deps chromium
           fi
@@ -116,6 +116,7 @@ jobs:
         if: steps.due.outputs.go == '1'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}   # 있으면 Gemini 대신 Claude 로 씀
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}

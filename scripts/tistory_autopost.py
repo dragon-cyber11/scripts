@@ -334,6 +334,10 @@ def flash_models():
     global _flash_cache
     if _flash_cache is not None:
         return _flash_cache
+    if use_claude():
+        _flash_cache = [CLAUDE_MODEL]
+        print("글쓰기 모델: %s" % CLAUDE_MODEL)
+        return _flash_cache
     d = gem_req("/models?pageSize=200", timeout=15)
     names = [m["name"] for m in d.get("models", [])
              if "generateContent" in (m.get("supportedGenerationMethods") or [])
@@ -388,7 +392,77 @@ def _mname(m):
 _slow_models = set()
 
 
-def gem_call(body, models, timeout=150, tries=2):
+# ───────────── Claude (ANTHROPIC_API_KEY 시크릿이 있으면 Gemini 대신 사용) ─────────────
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "").strip() or "claude-sonnet-5-5"
+_claude = None
+
+
+def use_claude():
+    return bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+
+
+def _claude_schema(sch):
+    """Gemini 형식 스키마(대문자 type) → JSON Schema(구조화 출력용)."""
+    out = {}
+    t = sch.get("type", "").lower()
+    if t:
+        out["type"] = t
+    if t == "object":
+        props = sch.get("properties", {})
+        out["properties"] = {k: _claude_schema(v) for k, v in props.items()}
+        out["required"] = list(sch.get("required") or [])
+        out["additionalProperties"] = False
+    if t == "array":
+        out["items"] = _claude_schema(sch.get("items", {}))
+    return out
+
+
+def claude_call(body, effort="medium"):
+    """Gemini 형식 요청(body)을 Claude 로 보내고, 응답을 Gemini 형식 dict 로 돌려준다.
+    그래서 아래 코드(gem_text 등)는 그대로 쓴다."""
+    global _claude
+    import anthropic
+    if _claude is None:
+        _claude = anthropic.Anthropic(max_retries=4, timeout=600)
+    msgs = []
+    for c in body.get("contents", []):
+        role = "assistant" if c.get("role") == "model" else "user"
+        text = "".join(p.get("text", "") for p in c.get("parts", []))
+        msgs.append({"role": role, "content": text})
+    gc = body.get("generationConfig", {})
+    oc = {"effort": effort}
+    if gc.get("responseSchema"):
+        oc["format"] = {"type": "json_schema", "schema": _claude_schema(gc["responseSchema"])}
+    # 안전 필터에 걸리면 서버가 다른 모델로 한 번 더 시도(fallbacks)
+    with _claude.beta.messages.stream(
+        model=CLAUDE_MODEL, max_tokens=32000, messages=msgs, output_config=oc,
+        betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+    ) as stream:
+        msg = stream.get_final_message()
+    if msg.stop_reason == "refusal":
+        raise RuntimeError("Claude 가 이 주제를 거절함(%s)"
+                           % getattr(msg.stop_details, "category", None))
+    text = "".join(b.text for b in msg.content if b.type == "text")
+    u = msg.usage
+    print("   Claude 사용량: 입력 %s / 출력 %s 토큰" % (u.input_tokens, u.output_tokens))
+    return {"candidates": [{"content": {"parts": [{"text": text}]},
+                            "finishReason": "MAX_TOKENS" if msg.stop_reason == "max_tokens"
+                            else "STOP"}]}
+
+
+def gem_call(body, models, timeout=150, tries=2, effort="medium"):
+    if use_claude():
+        import anthropic
+        try:
+            return claude_call(body, effort=effort)
+        except anthropic.APIStatusError as e:
+            raise RuntimeError("Claude HTTP %s: %s" % (e.status_code, str(e)[:200]))
+        except anthropic.APIConnectionError as e:
+            raise RuntimeError("Claude 연결 실패: %s" % e)
+    return gemini_call(body, models, timeout=timeout, tries=tries)
+
+
+def gemini_call(body, models, timeout=150, tries=2):
     """models 를 순서대로 시도. 한도·권한·없는 모델·시간 초과면 다음 모델로 넘어간다.
     최신 모델은 오래 '생각'하다 시간 초과가 잦아서 생각 수준을 낮춰 부른다(지원 안 하면 빼고)."""
     last = None
@@ -442,7 +516,7 @@ def research(keyword, now):
         return research_tavily(keyword, now)
     if os.environ.get("NAVER_CLIENT_ID", "").strip():
         return research_naver(keyword, now)
-    if not _grounding_off:
+    if not _grounding_off and not use_claude():   # 구글 검색 연결은 Gemini 전용
         prompt = ("오늘은 %s (한국시간)이다. 한국 실시간 검색어에 '%s' 가 올라왔다.\n"
                   "구글 검색으로 확인해서 이 키워드가 지금 왜 화제인지 정리해라.\n%s"
                   % (now.strftime("%Y년 %m월 %d일 %H시"), keyword, RESEARCH_RULES))
@@ -510,7 +584,7 @@ def research_tavily(keyword, now):
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 16384},
         "safetySettings": SAFETY,
     }
-    text = gem_text(gem_call(body, flash_models()[:6]))
+    text = gem_text(gem_call(body, flash_models()[:6], effort="low"))
     return text, [t for _, t, _ in items[:10]]
 
 
@@ -569,7 +643,7 @@ def research_naver(keyword, now):
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 16384},
         "safetySettings": SAFETY,
     }
-    text = gem_text(gem_call(body, flash_models()[:6]))
+    text = gem_text(gem_call(body, flash_models()[:6], effort="low"))
     return text, [t for _, t, _, _ in items[:10]]
 
 
@@ -692,7 +766,8 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
                 post = post2
         except Exception as e:
             print("   늘리기 실패, 처음 글 사용: %s" % type(e).__name__)
-    if not post.get("skip"):
+    if not post.get("skip") and not use_claude():
+        # Claude 는 처음부터 규칙을 잘 지켜서 다듬기 단계를 건너뛴다(비용 절반 가까이 절약)
         post = polish(post, body, facts)
     return post
 
@@ -733,7 +808,7 @@ def polish(post, body, facts):
         "properties": {k: WRITE_SCHEMA["properties"][k] for k in POLISH_FIELDS},
         "required": list(POLISH_FIELDS)})
     try:
-        t = gem_text(gem_call(req, flash_models()[:6], timeout=240))
+        t = gem_text(gem_call(req, flash_models()[:6], timeout=240, effort="low"))
         new = parse_json(t)
         if all(new.get(k) for k in POLISH_FIELDS) and size(new) >= max(900, size(post) * 0.7):
             print("   다듬기 완료 (%d자 → %d자)" % (size(post), size(new)))
