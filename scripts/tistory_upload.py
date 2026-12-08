@@ -397,6 +397,45 @@ def _find_post_url(page, blog):
     return ""
 
 
+def _ensure_login(ctx, page, url, state):
+    """url(관리 화면)을 열고, 로그인 화면으로 가면 저장된 쿠키 후보·시크릿 쿠키로 다시 시도."""
+    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    time.sleep(2)
+    if _is_login_page(page.url):
+        # 티스토리는 로그인 쿠키(TSSESSION)를 새 값으로 바꿔 주기도 해서, 저장된 상태에
+        # 옛 값과 새 값이 같이 들어 있을 수 있다(그러면 옛 값 때문에 로그인 화면으로 감).
+        # 후보 값을 하나씩만 넣어 보며 되는 것을 찾는다. 마지막 후보는 시크릿 쿠키.
+        base = [c for c in (state or {}).get("cookies", []) if c.get("name") != "TSSESSION"]
+        cands = [c for c in (state or {}).get("cookies", []) if c.get("name") == "TSSESSION"]
+        cands.sort(key=lambda c: -(c.get("expires") or 0))
+        sec = secret_state()
+        if sec and sec.get("cookies"):
+            cands += [c for c in sec["cookies"] if c.get("name") == "TSSESSION"]
+        print("저장된 로그인 안 됨 → 쿠키 후보 %d개 시도" % len(cands))
+        seen_v = set()
+        for i, ck in enumerate(cands):
+            if ck["value"] in seen_v:
+                continue
+            seen_v.add(ck["value"])
+            ctx.clear_cookies()
+            ctx.add_cookies(base + [dict(ck, domain=".tistory.com", path="/")])
+            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            time.sleep(2)
+            if not _is_login_page(page.url):
+                print("로그인 됨(후보 %d/%d)" % (i + 1, len(cands)))
+                save_state_dict(_clean_state(ctx.storage_state()))
+                break
+    if _is_login_page(page.url):
+        # 그래도 안 되면 카카오 로그인 유지 상태로 시도
+        print("로그인 필요 → 카카오 로그인 시도")
+        kakao_login(page)
+        save_state_dict(ctx.storage_state())
+        page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        time.sleep(2)
+        if _is_login_page(page.url):
+            raise LoginExpired("다시 로그인했지만 관리 화면이 안 열림")
+
+
 def publish(blog, title, html_body, images, tags, category="", visibility="private",
             headless=True):
     """발행하고 글 주소를 돌려준다(못 찾으면 빈 문자열). 실패하면 예외."""
@@ -423,44 +462,8 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
         page.on("dialog", on_dialog)
 
         try:
-            page.goto("https://%s.tistory.com/manage/newpost/?type=post&returnURL=ENTRY"
-                      % blog, wait_until="domcontentloaded", timeout=60000)
-            time.sleep(2)
-            if _is_login_page(page.url):
-                # 티스토리는 로그인 쿠키(TSSESSION)를 새 값으로 바꿔 주기도 해서, 저장된 상태에
-                # 옛 값과 새 값이 같이 들어 있을 수 있다(그러면 옛 값 때문에 로그인 화면으로 감).
-                # 후보 값을 하나씩만 넣어 보며 되는 것을 찾는다. 마지막 후보는 시크릿 쿠키.
-                base = [c for c in (state or {}).get("cookies", []) if c.get("name") != "TSSESSION"]
-                cands = [c for c in (state or {}).get("cookies", []) if c.get("name") == "TSSESSION"]
-                cands.sort(key=lambda c: -(c.get("expires") or 0))
-                sec = secret_state()
-                if sec and sec.get("cookies"):
-                    cands += [c for c in sec["cookies"] if c.get("name") == "TSSESSION"]
-                print("저장된 로그인 안 됨 → 쿠키 후보 %d개 시도" % len(cands))
-                seen_v = set()
-                for i, ck in enumerate(cands):
-                    if ck["value"] in seen_v:
-                        continue
-                    seen_v.add(ck["value"])
-                    ctx.clear_cookies()
-                    ctx.add_cookies(base + [dict(ck, domain=".tistory.com", path="/")])
-                    page.goto("https://%s.tistory.com/manage/newpost/?type=post&returnURL=ENTRY"
-                              % blog, wait_until="domcontentloaded", timeout=60000)
-                    time.sleep(2)
-                    if not _is_login_page(page.url):
-                        print("로그인 됨(후보 %d/%d)" % (i + 1, len(cands)))
-                        save_state_dict(_clean_state(ctx.storage_state()))
-                        break
-            if _is_login_page(page.url):
-                # 그래도 안 되면 카카오 로그인 유지 상태로 시도
-                print("로그인 필요 → 카카오 로그인 시도")
-                kakao_login(page)
-                save_state_dict(ctx.storage_state())
-                page.goto("https://%s.tistory.com/manage/newpost/?type=post&returnURL=ENTRY"
-                          % blog, wait_until="domcontentloaded", timeout=60000)
-                time.sleep(2)
-                if _is_login_page(page.url):
-                    raise LoginExpired("다시 로그인했지만 관리 화면이 안 열림")
+            _ensure_login(ctx, page, "https://%s.tistory.com/manage/newpost/?type=post&returnURL=ENTRY"
+                          % blog, state)
             page.wait_for_selector("#post-title-inp", timeout=30000)
             time.sleep(1.5)
 
@@ -582,5 +585,28 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             print("현재 화면: %s / 확인창: %s"
                   % (urllib.parse.urlsplit(page.url).path, seen))
             raise
+        finally:
+            browser.close()
+
+
+def keepalive(blog, headless=True):
+    """로그인이 오래 놀면 풀리므로, 글을 안 올리는 시간에도 가끔 관리 화면을 열어
+    로그인을 이어 가고 새로 받은 쿠키를 저장한다."""
+    from playwright.sync_api import sync_playwright
+    state = load_state_dict()
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=headless, args=["--lang=ko-KR"])
+        ctx = browser.new_context(storage_state=state, locale="ko-KR",
+                                  timezone_id="Asia/Seoul", user_agent=UA,
+                                  viewport={"width": 1920, "height": 1080})
+        page = ctx.new_page()
+        try:
+            _ensure_login(ctx, page, "https://%s.tistory.com/manage" % blog, state)
+            st_now = _clean_state(ctx.storage_state())
+            before_v = {c["value"] for c in (state or {}).get("cookies", []) if c.get("name") == "TSSESSION"}
+            now_v = [c for c in st_now["cookies"] if c.get("name") == "TSSESSION"]
+            print("로그인 유지 확인: 쿠키 %d개, 새로 받은 것 %d개"
+                  % (len(now_v), sum(1 for c in now_v if c["value"] not in before_v)))
+            save_state_dict(st_now)
         finally:
             browser.close()

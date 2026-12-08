@@ -1122,7 +1122,35 @@ def main():
         state = load_state()
         # 워크플로가 무거운 설치(크로미움 등)를 하기 전에 올릴 차례인지만 본다.
         # 0 = 올릴 차례, 10 = 아님
-        sys.exit(0 if is_due(state, now) else 10)
+        if is_due(state, now):
+            sys.exit(0)
+        # 올릴 차례가 아니어도, 로그인이 오래 놀면 풀리므로 1시간마다 로그인만 이어 간다(11)
+        last = max([h.get("ts", 0) for h in state["history"] if h.get("ok")]
+                   + [state.get("touch", 0)])
+        cur = cookie_id()
+        login_blocked = any(
+            h.get("error") == "login" and now.timestamp() - h.get("ts", 0) < 3 * 3600
+            and not (cur and h.get("cookie", "") != cur) for h in state["history"])
+        if now.timestamp() - last > 3600 and not login_blocked:
+            print("로그인 유지 차례")
+            sys.exit(11)
+        sys.exit(10)
+
+    if mode == "keepalive":
+        import tistory_upload
+        state = load_state()
+        try:
+            tistory_upload.keepalive(BLOG)
+            state["touch"] = now.timestamp()
+        except tistory_upload.LoginExpired as e:
+            state["history"].append({"date": now.strftime("%Y-%m-%d"), "ts": now.timestamp(),
+                                     "keyword": "", "ok": False, "error": "login",
+                                     "cookie": cookie_id()})
+            alert("티스토리 로그인 실패(로그인 유지 중): %s" % e)
+            save_state(state)
+            sys.exit(2)
+        save_state(state)
+        return
 
     if mode == "next":
         # 다음 글을 올릴 수 있게 되기까지 몇 분 남았는지(최대 40). 이어달리기용.

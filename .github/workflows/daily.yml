@@ -100,9 +100,10 @@ jobs:
           RC=$?
           set -e
           if [ "$RC" = "0" ]; then echo "go=1" >> "$GITHUB_OUTPUT"; else echo "go=0" >> "$GITHUB_OUTPUT"; fi
+          if [ "$RC" = "11" ]; then echo "keep=1" >> "$GITHUB_OUTPUT"; fi
 
       - name: Install fonts, Pillow, Playwright
-        if: steps.due.outputs.go == '1'
+        if: steps.due.outputs.go == '1' || steps.due.outputs.keep == '1'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q fonts-noto-cjk
@@ -127,8 +128,15 @@ jobs:
         run: |
           PYTHONPATH=scripts python3 scripts/tistory_autopost.py "${{ steps.due.outputs.mode }}" "$KEYWORD"
 
+      # 글을 안 올리는 시간에도 1시간마다 로그인을 이어 간다(오래 놀면 풀림)
+      - name: Keep login
+        if: steps.due.outputs.keep == '1'
+        env:
+          TISTORY_COOKIE: ${{ secrets.TISTORY_COOKIE }}
+        run: PYTHONPATH=scripts python3 scripts/tistory_autopost.py keepalive
+
       - name: Commit state
-        if: always() && steps.due.outputs.go == '1' && steps.due.outputs.mode != 'dry'
+        if: always() && (steps.due.outputs.go == '1' || steps.due.outputs.keep == '1') && steps.due.outputs.mode != 'dry'
         run: |
           [ -f .state/posted.enc ] || [ -f .state/tistory_state.enc ] || exit 0
           git config user.name "bot"
@@ -180,6 +188,14 @@ jobs:
             others=$((others + c))
           done
           if [ "$others" != "0" ]; then echo "다른 사슬이 돌고 있어 여기서 멈춤"; exit 0; fi
-          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/dispatches" \
-            -f ref=main -f 'inputs[mode]=normal'
-          echo "다음 실행을 띄움"
+          # 띄운 실행이 깃허브 쪽 문제로 시작도 못 하면(startup_failure) 사슬이 끊기므로 다시 띄운다
+          for try in 1 2 3; do
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/dispatches" \
+              -f ref=main -f 'inputs[mode]=normal'
+            echo "다음 실행을 띄움"
+            sleep 90
+            c=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?event=workflow_dispatch&per_page=1" \
+                  --jq '.workflow_runs[0].conclusion // ""')
+            [ "$c" != "startup_failure" ] && break
+            echo "다음 실행이 시작을 못 함 → 다시 띄움"
+          done
