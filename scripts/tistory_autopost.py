@@ -980,6 +980,19 @@ def para(text):
     return '<p data-ke-size="size16">%s</p>' % t
 
 
+# 문단 사이 빈 줄(티스토리 편집기에서 엔터 한 번 더 친 것과 같음)
+BLANK = '<p data-ke-size="size16">&nbsp;</p>'
+
+
+def spaced(paras):
+    """문단마다 뒤에 빈 줄을 넣어 읽기 편하게."""
+    out = []
+    for x in paras:
+        if x.strip():
+            out += [para(x), BLANK]
+    return out
+
+
 def related_posts(keyword, tags, state):
     """같은 블로그의 예전 글 중 관련 있는 것(기존 글의 '이슈 관련 참고 뉴스글' 자리)."""
     words = {norm_kw(w) for w in [keyword] + list(tags) if len(norm_kw(w)) >= 2}
@@ -1001,7 +1014,7 @@ def build_html(post, keyword, rank, now, photo, related):
     p.append("{{IMG_CARD}}")
     p.append('<blockquote data-ke-style="style2">%s</blockquote>'
              % html.escape(post["subtitle"]))
-    p += [para(x) for x in post["body"] if x.strip()]
+    p += spaced(post["body"])
     if related:
         p.append('<p data-ke-size="size16"><b>이슈 관련 참고 글</b></p>')
         for h in related:
@@ -1009,13 +1022,14 @@ def build_html(post, keyword, rank, now, photo, related):
                      % (html.escape(h["url"]), html.escape(h.get("title", h["url"]))))
     p.append('<blockquote data-ke-style="style2">%s</blockquote>'
              % html.escape(post["background_heading"]))
-    p += [para(x) for x in post["background"] if x.strip()]
+    p += spaced(post["background"])
     faq = [f for f in (post.get("faq") or []) if (f.get("q") or "").strip() and (f.get("a") or "").strip()]
     if faq:
         p.append('<h3 data-ke-size="size23">%s 자주 묻는 질문</h3>' % html.escape(keyword))
         for f in faq[:4]:
             p.append('<p data-ke-size="size16"><b>Q. %s</b></p>' % html.escape(f["q"].strip()))
             p.append(para("A. " + f["a"]))
+            p.append(BLANK)
     if photo:
         p.append('<h3 data-ke-size="size23">실시간 이슈 :: %s</h3>' % html.escape(keyword))
         p.append("{{IMG_PHOTO}}")
