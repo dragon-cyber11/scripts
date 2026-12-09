@@ -710,7 +710,7 @@ WRITE_SCHEMA = {
 def write_post(keyword, rank, facts, now, recent_titles=()):
     prompt = (
         "너는 한국 블로그의 '실시간 이슈' 카테고리 글을 쓴다.\n"
-        "실시간 검색어 키워드: %(kw)s (현재 %(rank)s위)\n\n"
+        "%(kwline)s\n\n"
         "[확인된 사실 메모]\n%(facts)s\n\n"
         "[최근 48시간 안에 이미 쓴 글 제목]\n%(recent)s\n\n"
         "[규칙]\n"
@@ -761,6 +761,9 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "14. 검색 노출(SEO): short_keyword 와 연관 검색어를 본문·배경·소제목에 자연스럽게 여러 번\n"
         "    넣는다(한 문단에 억지로 몰아넣지 않는다). 사람 이름·기관명은 정식 명칭으로 쓴다.\n"
         % {"kw": keyword, "rank": rank, "facts": facts,
+           "kwline": ("실시간 검색어 키워드: %s (현재 %s위)" % (keyword, rank)) if rank else
+                     ("주제: %s (블로그 주인이 고른 주제. 지금 알아야 할 내용을 한눈에 정리하는 글로)"
+                      % keyword),
            "recent": "\n".join("- " + t for t in recent_titles) or "(없음)"})
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -1038,8 +1041,12 @@ def build_html(post, keyword, rank, now, photo, related):
                  % ((" · " + html.escape(photo["user"])) if photo.get("user") else ""))
     rank_txt = (", 현재 시그널 실시간 검색어에 <b>%s위</b>를 기록하고 있습니다" % rank) \
         if rank else ""
-    p.append('<p data-ke-size="size16">오늘의 실시간 이슈 키워드 <b>%s</b>에 대한 설명이었습니다. '
-             '<b>%s</b>%s.</p>' % (html.escape(keyword), now.strftime("%Y-%m-%d %H시"), rank_txt))
+    if rank:
+        p.append('<p data-ke-size="size16">오늘의 실시간 이슈 키워드 <b>%s</b>에 대한 설명이었습니다. '
+                 '<b>%s</b>%s.</p>' % (html.escape(keyword), now.strftime("%Y-%m-%d %H시"), rank_txt))
+    else:
+        p.append('<p data-ke-size="size16">지금까지 <b>%s</b> 관련 내용을 정리해 보았습니다. '
+                 '(%s 기준)</p>' % (html.escape(keyword), now.strftime("%Y-%m-%d")))
     p.append('<p data-ke-size="size16">%s구독하시면 매일 실시간 이슈를 빠르게 받아보실 수 '
              '있습니다. 감사합니다 :)</p>'
              % ((html.escape(BLOG_TITLE) + " 블로그를 ") if BLOG_TITLE else ""))
