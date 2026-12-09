@@ -60,6 +60,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 
 SIGNAL_URL = "https://api.signal.bz/news/realtime"
+DAUM_URL = "https://www.daum.net/"   # robots.txt 가 첫 화면(/)만 허용 → 첫 화면에 들어 있는 실시간 트렌드를 씀
 TRENDS_URL = "https://trends.google.com/trending/rss?geo=KR"
 PIXABAY_URL = "https://pixabay.com/api/"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -233,9 +234,58 @@ def alert(msg):
 
 # ───────────────────────── 키워드 ─────────────────────────
 
-def fetch_keywords():
-    """[(순위, 키워드, 출처)] 시그널 우선, 실패하면 구글 트렌드."""
+def _json_array_after(s, key, start=0):
+    """문자열 s 에서 start 뒤 첫 '"key":[' 의 JSON 배열을 잘라 읽는다."""
+    i = s.find('"%s":[' % key, start)
+    if i < 0:
+        return None
+    i = s.index("[", i)
+    depth, j, in_str, esc = 0, i, False, False
+    while j < len(s):
+        ch = s[j]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return json.loads(s[i:j + 1])
+        j += 1
+    return None
+
+
+def fetch_daum():
+    """다음 첫 화면의 '실시간 트렌드'(상단 10개). 01~06시는 다음이 제한적으로 운영."""
+    s = http_get(DAUM_URL).decode("utf-8", "replace")
     out = []
+    for ui in ("REALTIME_TREND_TOP", "REALTIME_TREND_MIDDLE"):
+        k = s.find('"uiType":"%s"' % ui)
+        if k < 0:
+            continue
+        arr = _json_array_after(s, "keywords", k) or []
+        for it in arr:
+            kw = (it.get("keyword") or "").strip()
+            if kw and kw not in [x[1] for x in out]:
+                out.append((int(it.get("displayRank") or len(out) + 1), kw, "daum"))
+    return out
+
+
+def fetch_keywords():
+    """[(순위, 키워드, 출처)] 다음 실시간 트렌드 우선, 다음으로 시그널, 구글 트렌드."""
+    out = []
+    try:
+        out += fetch_daum()
+        print("다음 실시간 트렌드 %d개" % len(out))
+    except Exception as e:
+        print("다음 실시간 트렌드 실패: %s" % type(e).__name__)
     try:
         d = json.loads(http_get(SIGNAL_URL).decode("utf-8"))
         for it in d.get("top10") or []:
@@ -1085,11 +1135,9 @@ def build_html(post, keyword, rank, now, photo, related, sources=()):
         p.append('<p data-ke-size="size14" style="color:#888">사진: Pixabay'
                  '%s (설명을 돕기 위한 이미지이며 기사 속 장면과는 관계없습니다)</p>'
                  % ((" · " + html.escape(photo["user"])) if photo.get("user") else ""))
-    rank_txt = (", 현재 시그널 실시간 검색어에 <b>%s위</b>를 기록하고 있습니다" % rank) \
-        if rank else ""
     if rank:
         p.append('<p data-ke-size="size16">오늘의 실시간 이슈 키워드 <b>%s</b>에 대한 설명이었습니다. '
-                 '<b>%s</b>%s.</p>' % (html.escape(keyword), now.strftime("%Y-%m-%d %H시"), rank_txt))
+                 '(%s 기준)</p>' % (html.escape(keyword), now.strftime("%Y-%m-%d %H시")))
     else:
         p.append('<p data-ke-size="size16">지금까지 <b>%s</b> 관련 내용을 정리해 보았습니다. '
                  '(%s 기준)</p>' % (html.escape(keyword), now.strftime("%Y-%m-%d")))
@@ -1259,7 +1307,7 @@ def main():
     errors = []
     for rank, kw, src in cands[:MAX_TRIES]:
         try:
-            result = generate(kw, rank if src == "signal" else 0, state, now, stamp)
+            result = generate(kw, rank if src != "manual" else 0, state, now, stamp)
         except Exception as e:
             # 일시 오류(한도·네트워크)일 수 있으니 기록하지 않고 다음 실행 때 다시 시도
             print("   생성 실패: %s" % e)
