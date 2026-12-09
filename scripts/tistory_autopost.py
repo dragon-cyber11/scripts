@@ -599,7 +599,7 @@ def research_tavily(keyword, now):
             res += _tavily(keyword, topic="general", time_range="week")
     except urllib.error.HTTPError as e:
         raise RuntimeError("Tavily HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:200]))
-    seen, items = set(), []
+    seen, items, urls = set(), [], []
     for r in res:
         url = r.get("url") or ""
         content = (r.get("raw_content") or r.get("content") or "").strip()
@@ -608,6 +608,7 @@ def research_tavily(keyword, now):
             continue
         seen.add(url)
         items.append((r.get("published_date") or "", (r.get("title") or "").strip(), content[:2500]))
+        urls.append(url)
     if len(items) < 2:
         return "NO_INFO", []
     lines = ["[%s] %s\n%s" % (d[:16], t, c) for d, t, c in items[:10]]
@@ -623,7 +624,7 @@ def research_tavily(keyword, now):
         "safetySettings": SAFETY,
     }
     text = gem_text(gem_call(body, flash_models()[:12], effort="low"))
-    return text, [t for _, t, _ in items[:10]]
+    return text, urls[:10]
 
 
 def _strip(t):
@@ -682,7 +683,7 @@ def research_naver(keyword, now):
         "safetySettings": SAFETY,
     }
     text = gem_text(gem_call(body, flash_models()[:12], effort="low"))
-    return text, [t for _, t, _, _ in items[:10]]
+    return text, [u for _, _, _, u in items[:10]]
 
 
 WRITE_SCHEMA = {
@@ -699,6 +700,7 @@ WRITE_SCHEMA = {
         "image_query_en": {"type": "STRING"},
         "card_title": {"type": "STRING"},
         "short_keyword": {"type": "STRING"},
+        "summary": {"type": "ARRAY", "items": {"type": "STRING"}},
         "faq": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
             "q": {"type": "STRING"}, "a": {"type": "STRING"}}, "required": ["q", "a"]}},
     },
@@ -760,6 +762,8 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "    말투로('○○ 왜 ~했나?', '○○ 언제?'), 답은 메모의 사실로 2~3문장. 본문과 같은 문장 복붙 금지.\n"
         "14. 검색 노출(SEO): short_keyword 와 연관 검색어를 본문·배경·소제목에 자연스럽게 여러 번\n"
         "    넣는다(한 문단에 억지로 몰아넣지 않는다). 사람 이름·기관명은 정식 명칭으로 쓴다.\n"
+        "15. summary: 글 맨 위에 넣을 핵심 요약 3줄. 한 줄에 한 가지 사실, 각 45자 이내, 명사형 끝맺음\n"
+        "    (예: '정부, 온누리상품권 할인율 10%로 상향'). 바쁜 사람이 이것만 읽어도 알 수 있게.\n"
         % {"kw": keyword, "rank": rank, "facts": facts,
            "kwline": ("실시간 검색어 키워드: %s (현재 %s위)" % (keyword, rank)) if rank else
                      ("주제: %s (블로그 주인이 고른 주제. 지금 알아야 할 내용을 한눈에 정리하는 글로)"
@@ -1011,12 +1015,49 @@ def related_posts(keyword, tags, state):
     return out
 
 
-def build_html(post, keyword, rank, now, photo, related):
+OUTLETS = {
+    "yna.co.kr": "연합뉴스", "yonhapnewstv.co.kr": "연합뉴스TV", "kbs.co.kr": "KBS",
+    "imbc.com": "MBC", "sbs.co.kr": "SBS", "jtbc.co.kr": "JTBC", "ytn.co.kr": "YTN",
+    "chosun.com": "조선일보", "joongang.co.kr": "중앙일보", "donga.com": "동아일보",
+    "hani.co.kr": "한겨레", "khan.co.kr": "경향신문", "hankookilbo.com": "한국일보",
+    "mk.co.kr": "매일경제", "hankyung.com": "한국경제", "sedaily.com": "서울경제",
+    "mt.co.kr": "머니투데이", "edaily.co.kr": "이데일리", "newsis.com": "뉴시스",
+    "news1.kr": "뉴스1", "nocutnews.co.kr": "노컷뉴스", "ohmynews.com": "오마이뉴스",
+    "seoul.co.kr": "서울신문", "segye.com": "세계일보", "kmib.co.kr": "국민일보",
+    "munhwa.com": "문화일보", "asiae.co.kr": "아시아경제", "heraldcorp.com": "헤럴드경제",
+    "fnnews.com": "파이낸셜뉴스", "etnews.com": "전자신문", "zdnet.co.kr": "지디넷코리아",
+    "osen.co.kr": "OSEN", "starnewskorea.com": "스타뉴스", "sportschosun.com": "스포츠조선",
+    "xportsnews.com": "엑스포츠뉴스", "reuters.com": "로이터", "bloomberg.com": "블룸버그",
+    "cnbc.com": "CNBC", "bbc.com": "BBC", "nytimes.com": "뉴욕타임스", "apnews.com": "AP",
+    "korea.kr": "대한민국 정책브리핑",
+}
+
+
+def outlet_names(urls):
+    """참고한 기사 주소 → 언론사 이름(모르는 곳은 빼서 지저분하지 않게)."""
+    out = []
+    for u in urls or []:
+        host = urllib.parse.urlparse(u).netloc.lower()
+        for dom, name in OUTLETS.items():
+            if host == dom or host.endswith("." + dom):
+                if name not in out:
+                    out.append(name)
+                break
+    return out[:6]
+
+
+def build_html(post, keyword, rank, now, photo, related, sources=()):
     """{{IMG_CARD}} / {{IMG_PHOTO}} 자리는 업로드 때 티스토리 이미지로 바뀐다."""
     p = []
     p.append("{{IMG_CARD}}")
     p.append('<blockquote data-ke-style="style2">%s</blockquote>'
              % html.escape(post["subtitle"]))
+    summ = [x.strip() for x in (post.get("summary") or []) if x.strip()][:4]
+    if summ:
+        p.append('<p data-ke-size="size16"><b>핵심 요약</b></p>')
+        p.append('<ul style="list-style-type: disc;" data-ke-list-type="disc">%s</ul>'
+                 % "".join("<li>%s</li>" % html.escape(x) for x in summ))
+        p.append(BLANK)
     p += spaced(post["body"])
     if related:
         p.append('<p data-ke-size="size16"><b>이슈 관련 참고 글</b></p>')
@@ -1033,6 +1074,11 @@ def build_html(post, keyword, rank, now, photo, related):
             p.append('<p data-ke-size="size16"><b>Q. %s</b></p>' % html.escape(f["q"].strip()))
             p.append(para("A. " + f["a"]))
             p.append(BLANK)
+    names = outlet_names(sources)
+    if names:
+        p.append('<p data-ke-size="size14" style="color:#888">참고한 보도: %s</p>'
+                 % html.escape(", ".join(names)))
+        p.append(BLANK)
     if photo:
         p.append('<h3 data-ke-size="size23">실시간 이슈 :: %s</h3>' % html.escape(keyword))
         p.append("{{IMG_PHOTO}}")
@@ -1117,7 +1163,7 @@ def generate(keyword, rank, state, now, stamp):
     if show_kw.replace(" ", "") not in [t.replace(" ", "") for t in tags]:
         tags.insert(0, show_kw)
     related = related_posts(show_kw, tags, state)
-    body_html = build_html(post, show_kw, rank, now, photo, related)
+    body_html = build_html(post, show_kw, rank, now, photo, related, sources)
     return {
         "keyword": keyword, "rank": rank, "title": post["title"].strip(),
         "html": body_html, "tags": tags,
