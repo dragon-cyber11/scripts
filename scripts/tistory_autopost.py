@@ -748,6 +748,7 @@ WRITE_SCHEMA = {
         "background": {"type": "ARRAY", "items": {"type": "STRING"}},
         "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
         "image_query_en": {"type": "STRING"},
+        "image_query_en2": {"type": "STRING"},
         "card_title": {"type": "STRING"},
         "short_keyword": {"type": "STRING"},
         "summary": {"type": "ARRAY", "items": {"type": "STRING"}},
@@ -804,6 +805,7 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "10. image_query_en: 무료 스톡사진 사이트에서 찾을 영어 검색어 2~3단어.\n"
         "    실제 인물 이름은 넣지 말고 주제를 나타내는 일반적인 장면으로\n"
         "    (예: 'parliament building', 'stock market chart', 'hail storm', 'soccer stadium').\n"
+        "    image_query_en2: 본문 중간에 넣을 두 번째 사진 검색어. 첫 번째와 다른 장면(2~3단어).\n"
         "11. card_title: 대표 이미지에 크게 넣을 짧은 문구(한글 16자 이내).\n"
         "12. short_keyword: 이 이슈를 사람들이 검색창에 칠 법한 짧은 검색어(2~12자, 명사형).\n"
         "    위 키워드가 이미 짧은 검색어면 그대로 쓴다. 질문·요청 문장('~알려줘')이면\n"
@@ -1096,7 +1098,18 @@ def outlet_names(urls):
     return out[:6]
 
 
-def build_html(post, keyword, rank, now, photo, related, sources=()):
+def photo_block(keyword, photo, token, heading=None):
+    out = []
+    if heading:
+        out.append('<h3 data-ke-size="size23">%s</h3>' % html.escape(heading))
+    out.append("{{%s}}" % token)
+    out.append('<p data-ke-size="size14" style="color:#888">사진: Pixabay'
+               '%s (설명을 돕기 위한 이미지이며 기사 속 장면과는 관계없습니다)</p>'
+               % ((" · " + html.escape(photo["user"])) if photo.get("user") else ""))
+    return out
+
+
+def build_html(post, keyword, rank, now, photo, related, sources=(), photo2=None):
     """{{IMG_CARD}} / {{IMG_PHOTO}} 자리는 업로드 때 티스토리 이미지로 바뀐다."""
     p = []
     p.append("{{IMG_CARD}}")
@@ -1108,7 +1121,14 @@ def build_html(post, keyword, rank, now, photo, related, sources=()):
         p.append('<ul style="list-style-type: disc;" data-ke-list-type="disc">%s</ul>'
                  % "".join("<li>%s</li>" % html.escape(x) for x in summ))
         p.append(BLANK)
-    p += spaced(post["body"])
+    body = spaced(post["body"])
+    if photo2 and len(post["body"]) >= 4:
+        # 본문 절반쯤(문단 경계)에 두 번째 사진. spaced() 는 문단·빈 줄이 번갈아 나온다.
+        cut = (len(post["body"]) // 2) * 2
+        body = body[:cut] + photo_block(keyword, photo2, "IMG_PHOTO2") + [BLANK] + body[cut:]
+    elif photo2 and not photo:
+        photo, photo2 = photo2, None
+    p += body
     if related:
         p.append('<p data-ke-size="size16"><b>이슈 관련 참고 글</b></p>')
         for h in related:
@@ -1130,11 +1150,7 @@ def build_html(post, keyword, rank, now, photo, related, sources=()):
                  % html.escape(", ".join(names)))
         p.append(BLANK)
     if photo:
-        p.append('<h3 data-ke-size="size23">실시간 이슈 :: %s</h3>' % html.escape(keyword))
-        p.append("{{IMG_PHOTO}}")
-        p.append('<p data-ke-size="size14" style="color:#888">사진: Pixabay'
-                 '%s (설명을 돕기 위한 이미지이며 기사 속 장면과는 관계없습니다)</p>'
-                 % ((" · " + html.escape(photo["user"])) if photo.get("user") else ""))
+        p += photo_block(keyword, photo, "IMG_PHOTO", "실시간 이슈 :: %s" % keyword)
     if rank:
         p.append('<p data-ke-size="size16">오늘의 실시간 이슈 키워드 <b>%s</b>에 대한 설명이었습니다. '
                  '(%s 기준)</p>' % (html.escape(keyword), now.strftime("%Y-%m-%d %H시")))
@@ -1207,15 +1223,20 @@ def generate(keyword, rank, state, now, stamp):
                      show_kw, post.get("card_title"), now, rank)
     photo = fetch_pixabay(post.get("image_query_en", ""), state,
                           os.path.join(OUT_DIR, "%s_photo.jpg" % stamp))
+    photo2 = None
+    if len(post["body"]) >= 4:
+        q2 = (post.get("image_query_en2") or "").strip() or post.get("image_query_en", "")
+        photo2 = fetch_pixabay(q2, state, os.path.join(OUT_DIR, "%s_photo2.jpg" % stamp))
     tags = [t.strip().lstrip("#") for t in post.get("tags") or [] if t.strip()][:10]
     if show_kw.replace(" ", "") not in [t.replace(" ", "") for t in tags]:
         tags.insert(0, show_kw)
     related = related_posts(show_kw, tags, state)
-    body_html = build_html(post, show_kw, rank, now, photo, related, sources)
+    body_html = build_html(post, show_kw, rank, now, photo, related, sources, photo2)
     return {
         "keyword": keyword, "rank": rank, "title": post["title"].strip(),
         "html": body_html, "tags": tags,
-        "images": {"IMG_CARD": card, "IMG_PHOTO": photo["path"] if photo else None},
+        "images": {"IMG_CARD": card, "IMG_PHOTO": photo["path"] if photo else None,
+                   "IMG_PHOTO2": photo2["path"] if photo2 else None},
         "chars": body_len,
     }
 

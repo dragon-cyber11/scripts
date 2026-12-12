@@ -468,7 +468,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             time.sleep(1.5)
 
             # 1) 사진 올리기 (순서대로 업로드 → 에디터에 생긴 사진 코드 순서와 같음)
-            order = [k for k in ("IMG_CARD", "IMG_PHOTO") if images.get(k)]
+            order = [k for k in ("IMG_CARD", "IMG_PHOTO", "IMG_PHOTO2") if images.get(k)]
             for k in order:
                 _upload_image(page, os.path.abspath(images[k]))
                 time.sleep(1)
@@ -491,7 +491,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
                 f = html_body
                 for k, tok in zip(order, tokens[-len(order):] if order else []):
                     f = f.replace("{{%s}}" % k, tok if tok.startswith("<") else "<p>%s</p>" % tok)
-                return re.sub(r"\{\{IMG_[A-Z]+\}\}", "", f)
+                return re.sub(r"\{\{IMG_[A-Z0-9]+\}\}", "", f)
 
             # 사진 업로드가 아직 끝나지 않았으면 편집기가 "이미지 업로드가 완료된 후 시도해 주세요"
             # 라며 거부한다. 끝날 때까지 기다렸다가(최대 2분) 다시 넣는다.
