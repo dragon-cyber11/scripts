@@ -749,6 +749,8 @@ WRITE_SCHEMA = {
         "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
         "image_query_en": {"type": "STRING"},
         "image_query_en2": {"type": "STRING"},
+        "key_facts": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+            "label": {"type": "STRING"}, "value": {"type": "STRING"}}, "required": ["label", "value"]}},
         "card_title": {"type": "STRING"},
         "short_keyword": {"type": "STRING"},
         "summary": {"type": "ARRAY", "items": {"type": "STRING"}},
@@ -816,6 +818,9 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "    넣는다(한 문단에 억지로 몰아넣지 않는다). 사람 이름·기관명은 정식 명칭으로 쓴다.\n"
         "15. summary: 글 맨 위에 넣을 핵심 요약 3줄. 한 줄에 한 가지 사실, 각 45자 이내, 명사형 끝맺음\n"
         "    (예: '정부, 온누리상품권 할인율 10%%로 상향'). 바쁜 사람이 이것만 읽어도 알 수 있게.\n"
+        "16. key_facts: 핵심 숫자·일정을 표로 정리할 3~6줄(label, value). 예: {'label':'할인율','value':'10%%'},\n"
+        "    {'label':'시행일','value':'2026년 12월 15일'}. 메모에 있는 숫자·날짜·금액·장소만 쓰고,\n"
+        "    value 는 25자 이내로 짧게. 정리할 숫자·일정이 2개 미만이면 빈 배열.\n"
         % {"kw": keyword, "rank": rank, "facts": facts,
            "kwline": ("실시간 검색어 키워드: %s (현재 %s위)" % (keyword, rank)) if rank else
                      ("주제: %s (블로그 주인이 고른 주제. 지금 알아야 할 내용을 한눈에 정리하는 글로)"
@@ -1116,11 +1121,37 @@ def build_html(post, keyword, rank, now, photo, related, sources=(), photo2=None
     p.append('<blockquote data-ke-style="style2">%s</blockquote>'
              % html.escape(post["subtitle"]))
     summ = [x.strip() for x in (post.get("summary") or []) if x.strip()][:4]
+    facts = [f for f in (post.get("key_facts") or [])
+             if (f.get("label") or "").strip() and (f.get("value") or "").strip()][:6]
+    if len(facts) < 2:
+        facts = []
+    faq = [f for f in (post.get("faq") or []) if (f.get("q") or "").strip() and (f.get("a") or "").strip()]
+    toc = []
+    if facts:
+        toc.append(("sec-facts", "한눈에 보는 핵심 정리"))
+    toc.append(("sec-main", "%s 주요 내용" % keyword))
+    toc.append(("sec-bg", post["background_heading"].strip()))
+    if faq:
+        toc.append(("sec-faq", "%s 자주 묻는 질문" % keyword))
     if summ:
         p.append('<p data-ke-size="size16"><b>핵심 요약</b></p>')
         p.append('<ul style="list-style-type: disc;" data-ke-list-type="disc">%s</ul>'
                  % "".join("<li>%s</li>" % html.escape(x) for x in summ))
         p.append(BLANK)
+    if len(toc) >= 3:
+        p.append('<p data-ke-size="size16"><b>목차</b></p>')
+        p.append('<ol style="list-style-type: decimal;" data-ke-list-type="decimal">%s</ol>'
+                 % "".join('<li><a href="#%s">%s</a></li>' % (a, html.escape(t)) for a, t in toc))
+        p.append(BLANK)
+    if facts:
+        p.append('<h3 id="sec-facts" data-ke-size="size23">한눈에 보는 핵심 정리</h3>')
+        rows = "".join(
+            '<tr><td style="width: 30%%; background-color: #f6f7f9;"><b>%s</b></td><td>%s</td></tr>'
+            % (html.escape(f["label"].strip()), html.escape(f["value"].strip())) for f in facts)
+        p.append('<table style="border-collapse: collapse; width: 100%%;" border="1" '
+                 'data-ke-align="alignLeft"><tbody>%s</tbody></table>' % rows)
+        p.append(BLANK)
+    p.append('<h3 id="sec-main" data-ke-size="size23">%s 주요 내용</h3>' % html.escape(keyword))
     body = spaced(post["body"])
     if photo2 and len(post["body"]) >= 4:
         # 본문 절반쯤(문단 경계)에 두 번째 사진. spaced() 는 문단·빈 줄이 번갈아 나온다.
@@ -1134,12 +1165,11 @@ def build_html(post, keyword, rank, now, photo, related, sources=(), photo2=None
         for h in related:
             p.append('<p data-ke-size="size16"><a href="%s">%s</a></p>'
                      % (html.escape(h["url"]), html.escape(h.get("title", h["url"]))))
-    p.append('<blockquote data-ke-style="style2">%s</blockquote>'
+    p.append('<blockquote id="sec-bg" data-ke-style="style2">%s</blockquote>'
              % html.escape(post["background_heading"]))
     p += spaced(post["background"])
-    faq = [f for f in (post.get("faq") or []) if (f.get("q") or "").strip() and (f.get("a") or "").strip()]
     if faq:
-        p.append('<h3 data-ke-size="size23">%s 자주 묻는 질문</h3>' % html.escape(keyword))
+        p.append('<h3 id="sec-faq" data-ke-size="size23">%s 자주 묻는 질문</h3>' % html.escape(keyword))
         for f in faq[:4]:
             p.append('<p data-ke-size="size16"><b>Q. %s</b></p>' % html.escape(f["q"].strip()))
             p.append(para("A. " + f["a"]))
