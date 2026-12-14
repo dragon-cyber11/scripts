@@ -89,6 +89,8 @@ jobs:
         id: due
         env:
           TISTORY_COOKIE: ${{ secrets.TISTORY_COOKIE }}   # 바뀌었는지만 확인(값은 안 남김)
+          KAKAO_ID: ${{ secrets.KAKAO_ID }}
+          KAKAO_PW: ${{ secrets.KAKAO_PW }}
         run: |
           MODE="${{ github.event.inputs.mode }}"
           [ -z "$MODE" ] && MODE=normal
@@ -130,6 +132,8 @@ jobs:
           NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
           TISTORY_STATE: ${{ secrets.TISTORY_STATE }}
           TISTORY_COOKIE: ${{ secrets.TISTORY_COOKIE }}
+          KAKAO_ID: ${{ secrets.KAKAO_ID }}
+          KAKAO_PW: ${{ secrets.KAKAO_PW }}
           KEYWORD: ${{ github.event.inputs.keyword }}
         run: |
           PYTHONPATH=scripts python3 scripts/tistory_autopost.py "${{ steps.due.outputs.mode }}" "$KEYWORD"
@@ -139,6 +143,8 @@ jobs:
         if: steps.due.outputs.keep == '1'
         env:
           TISTORY_COOKIE: ${{ secrets.TISTORY_COOKIE }}
+          KAKAO_ID: ${{ secrets.KAKAO_ID }}
+          KAKAO_PW: ${{ secrets.KAKAO_PW }}
         run: PYTHONPATH=scripts python3 scripts/tistory_autopost.py keepalive
 
       - name: Commit state
@@ -179,11 +185,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COOKIE: ${{ secrets.TISTORY_COOKIE }}
+          KID: ${{ secrets.KAKAO_ID }}
+          KPW: ${{ secrets.KAKAO_PW }}
         run: |
           git fetch -q origin main && git reset -q --hard origin/main
           python3 -m pip install --quiet --break-system-packages cryptography \
             || python3 -m pip install --quiet cryptography
-          w=$(TISTORY_COOKIE="$COOKIE" PYTHONPATH=scripts python3 scripts/tistory_autopost.py next | tail -1)
+          w=$(TISTORY_COOKIE="$COOKIE" KAKAO_ID="$KID" KAKAO_PW="$KPW" PYTHONPATH=scripts python3 scripts/tistory_autopost.py next | tail -1)
           case "$w" in ''|*[!0-9]*) w=40;; esac
           echo "다음 실행까지 ${w}분 대기"
           sleep $((w * 60 + 30))

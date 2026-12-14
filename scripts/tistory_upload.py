@@ -147,6 +147,8 @@ def kakao_login(page):
     time.sleep(2)
     page.locator("a.link_kakao_id").first.click()
     time.sleep(4)
+    if not _logged_in(page.url):
+        _kakao_password_login(page)
     for _ in range(3):   # 계정 선택·동의 화면이면 넘어감
         if _logged_in(page.url):
             print("카카오 로그인 유지 상태로 다시 로그인됨")
@@ -156,6 +158,49 @@ def kakao_login(page):
         time.sleep(3)
     raise LoginExpired("로그인 쿠키 만료. 크롬에서 TSSESSION 값을 다시 복사해 "
                        "TISTORY_COOKIE 시크릿을 바꿔 주세요")
+
+
+def _kakao_password_login(page):
+    """KAKAO_ID / KAKAO_PW 시크릿이 있으면 카카오 로그인 화면에 직접 입력한다.
+    값은 절대 출력하지 않는다. 보안문자·2단계 인증·새 기기 확인이 뜨면 자동으로는 못 넘긴다."""
+    kid = os.environ.get("KAKAO_ID", "").strip()
+    kpw = os.environ.get("KAKAO_PW", "")
+    if not kid or not kpw or "accounts.kakao.com" not in page.url:
+        return
+    idbox = _first_visible(page, ['input[name="loginId"]', 'input#loginId--1',
+                                  'input[name="email"]', 'input[type="email"]'], timeout=8000)
+    pwbox = _first_visible(page, ['input[name="password"]', 'input[type="password"]'], timeout=3000)
+    if not idbox or not pwbox:
+        print("카카오 로그인 입력칸을 못 찾음")
+        return
+    print("카카오 아이디·비밀번호로 로그인 시도")
+    idbox.fill(kid)
+    pwbox.fill(kpw)
+    # '로그인 상태 유지' 체크(있으면)
+    for sel in ['input[name="saveSignedIn"]', 'input#saveSignedIn--4', 'input[type="checkbox"]']:
+        try:
+            cb = page.locator(sel).first
+            if cb.count() and not cb.is_checked():
+                cb.check(force=True)
+            break
+        except Exception:
+            continue
+    btn = _first_visible(page, ['button[type="submit"]', 'button.submit', 'button.btn_g.highlight'])
+    if btn:
+        btn.click()
+    else:
+        pwbox.press("Enter")
+    for _ in range(10):
+        time.sleep(2)
+        if _logged_in(page.url) or "accounts.kakao.com" not in page.url:
+            break
+    if "accounts.kakao.com" in page.url:
+        # 어떤 화면에서 막혔는지만(주소 경로·안내 문구 일부) 남긴다
+        try:
+            msg = page.evaluate("() => (document.querySelector('.desc_error, .txt_error, .tit_g, h2, h1') || {}).innerText || ''")
+        except Exception:
+            msg = ""
+        print("카카오 로그인 막힘: %s %s" % (urllib.parse.urlparse(page.url).path, (msg or "")[:60].replace(kid, "***")))
 
 
 def _is_login_page(url):

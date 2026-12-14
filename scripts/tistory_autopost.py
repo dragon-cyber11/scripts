@@ -183,7 +183,11 @@ def cookie_id():
     """쿠키 시크릿이 바뀌었는지 알아보기 위한 짧은 지문(값 자체는 저장하지 않음)."""
     import hashlib
     c = os.environ.get("TISTORY_COOKIE", "").strip()
-    return hashlib.sha256(c.encode()).hexdigest()[:12] if c else ""
+    # 카카오 아이디·비번 시크릿을 새로 넣거나 바꿔도 '바뀜'으로 본다
+    k = os.environ.get("KAKAO_ID", "").strip() + "\n" + os.environ.get("KAKAO_PW", "")
+    if not c and not k.strip():
+        return ""
+    return hashlib.sha256((c + "\n" + k).encode()).hexdigest()[:12]
 
 
 def is_due(state, now):
