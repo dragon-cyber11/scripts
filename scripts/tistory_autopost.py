@@ -1290,14 +1290,14 @@ def main():
         # 0 = 올릴 차례, 10 = 아님
         if is_due(state, now):
             sys.exit(0)
-        # 올릴 차례가 아니어도, 로그인이 오래 놀면 풀리므로 1시간마다 로그인만 이어 간다(11)
+        # 올릴 차례가 아니어도, 로그인이 오래 놀면 풀리므로 40분마다 로그인만 이어 간다(11)
         last = max([h.get("ts", 0) for h in state["history"] if h.get("ok")]
                    + [state.get("touch", 0)])
         cur = cookie_id()
         login_blocked = any(
             h.get("error") == "login" and now.timestamp() - h.get("ts", 0) < 3 * 3600
             and not (cur and h.get("cookie", "") != cur) for h in state["history"])
-        if now.timestamp() - last > 3600 and not login_blocked:
+        if now.timestamp() - last > 2400 and not login_blocked:
             print("로그인 유지 차례")
             sys.exit(11)
         sys.exit(10)
