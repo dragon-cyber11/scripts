@@ -13,6 +13,8 @@
 #
 # 시크릿: README.md 참고
 name: Daily
+# 바깥 예약 서비스(cron-job.org)가 mode=watch 로 30분마다 부르면 사슬이 끊겼는지만 보고 다시 잇는다
+run-name: ${{ github.event.inputs.mode == 'watch' && 'watch' || 'Daily' }}
 
 on:
   schedule:
@@ -23,7 +25,7 @@ on:
         description: '실행 방식 (dry=글 생성만 시험, now=지금 1개 발행, normal=시각 판단)'
         type: choice
         default: dry
-        options: [dry, now, normal]
+        options: [dry, now, normal, watch]
       keyword:
         description: '키워드 직접 지정(선택, 비우면 실시간 검색어에서 고름)'
         type: string
@@ -45,7 +47,7 @@ jobs:
   # 깃허브 예약 실행(cron)은 몇 시간씩 건너뛰기도 해서 직접 글을 올리지 않고,
   # "이어달리기 사슬"이 끊겼을 때 다시 잇는 역할만 한다.
   watchdog:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event.inputs.mode == 'watch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -55,7 +57,8 @@ jobs:
         run: |
           n=0
           for st in in_progress queued waiting pending; do
-            c=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?event=workflow_dispatch&status=$st&per_page=1" --jq .total_count)
+            c=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?event=workflow_dispatch&status=$st&per_page=50" \
+                  --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .display_title != \"watch\")] | length")
             n=$((n + c))
           done
           if [ "$n" != "0" ]; then echo "사슬이 살아 있음"; exit 0; fi
@@ -64,7 +67,7 @@ jobs:
           echo "사슬이 끊겨 있어 다시 시작함"
 
   post:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode != 'watch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -165,7 +168,7 @@ jobs:
   # 사슬이 두 개 생기면(수동 실행 등) 먼저 깬 쪽이 양보해서 하나로 합쳐진다.
   relay:
     needs: post
-    if: always() && github.event_name == 'workflow_dispatch' && github.event.inputs.mode != 'dry'
+    if: always() && github.event_name == 'workflow_dispatch' && github.event.inputs.mode != 'dry' && github.event.inputs.mode != 'watch'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -189,7 +192,7 @@ jobs:
           others=0
           for st in in_progress queued waiting pending; do
             c=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?event=workflow_dispatch&status=$st&per_page=50" \
-                  --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .created_at > \"$me\")] | length")
+                  --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .display_title != \"watch\" and .created_at > \"$me\")] | length")
             others=$((others + c))
           done
           if [ "$others" != "0" ]; then echo "다른 사슬이 돌고 있어 여기서 멈춤"; exit 0; fi
