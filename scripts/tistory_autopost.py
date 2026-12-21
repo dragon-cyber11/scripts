@@ -355,7 +355,34 @@ def pick_candidates(keywords, state, now):
         if any(is_dup(kw, c[1]) for c in cands):
             continue
         cands.append((rank, kw, src))
-    return cands
+    return prioritize(cands)
+
+
+# 광고 단가가 높고 정보성이 큰 주제(돈·정책)는 상위 5위 안이면 먼저 쓰고,
+# 연예인 사생활 위주 키워드는 맨 뒤로 미룬다(건너뛰지는 않음).
+MONEY_RE = re.compile(
+    "주가|코스피|코스닥|증시|주식|ETF|공모|상장|배당|실적|금리|환율|유가|물가|부동산|아파트|"
+    "청약|전세|월세|세금|연말정산|환급|지원금|보조금|상품권|연금|대출|보험|요금|최저임금|"
+    "정책|예산|관세|반도체|비트코인|코인|할인|신청|수당|급여|은행|카드|소비쿠폰")
+GOSSIP_RE = re.compile("열애|결별|이혼|불륜|파경|임신|출산|결혼|사생활|폭로|저격|루머|"
+                       "아들|아내|남편|부인|전처|전남편|가족사")
+
+
+def prioritize(cands):
+    def group(c):
+        rank, kw, src = c
+        if src == "manual":
+            return 0
+        if rank and rank <= 5 and MONEY_RE.search(kw):
+            return 1
+        if GOSSIP_RE.search(kw):
+            return 3
+        return 2
+    order = sorted(range(len(cands)), key=lambda i: (group(cands[i]), i))
+    out = [cands[i] for i in order]
+    if out[:1] != cands[:1] and out:
+        print("   우선순위 조정: 돈·정책 주제 먼저, 사생활 위주는 뒤로")
+    return out
 
 
 # ───────────────────────── Gemini ─────────────────────────
@@ -762,7 +789,8 @@ WRITE_SCHEMA = {
             "q": {"type": "STRING"}, "a": {"type": "STRING"}}, "required": ["q", "a"]}},
     },
     "required": ["skip", "title", "subtitle", "body", "background_heading",
-                 "background", "tags", "image_query_en", "card_title"],
+                 "background", "tags", "image_query_en", "card_title",
+                 "short_keyword", "summary", "faq", "key_facts", "image_query_en2"],
 }
 
 
