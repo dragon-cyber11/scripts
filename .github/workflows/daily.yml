@@ -14,7 +14,7 @@
 # 시크릿: README.md 참고
 name: Daily
 # 바깥 예약 서비스(cron-job.org)가 mode=watch 로 30분마다 부르면 사슬이 끊겼는지만 보고 다시 잇는다
-run-name: ${{ github.event.inputs.mode == 'watch' && 'watch' || 'Daily' }}
+run-name: ${{ (github.event.inputs.mode == 'watch' || github.event.inputs.mode == 'dry') && github.event.inputs.mode || 'Daily' }}
 
 on:
   schedule:
@@ -58,7 +58,7 @@ jobs:
           n=0
           for st in in_progress queued waiting pending; do
             c=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?event=workflow_dispatch&status=$st&per_page=50" \
-                  --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .display_title != \"watch\")] | length")
+                  --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .display_title == \"Daily\")] | length")
             n=$((n + c))
           done
           if [ "$n" != "0" ]; then echo "사슬이 살아 있음"; exit 0; fi
@@ -200,7 +200,7 @@ jobs:
           others=0
           for st in in_progress queued waiting pending; do
             c=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/runs?event=workflow_dispatch&status=$st&per_page=50" \
-                  --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .display_title != \"watch\" and .created_at > \"$me\")] | length")
+                  --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .display_title == \"Daily\" and .created_at > \"$me\")] | length")
             others=$((others + c))
           done
           if [ "$others" != "0" ]; then echo "다른 사슬이 돌고 있어 여기서 멈춤"; exit 0; fi

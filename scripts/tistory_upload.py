@@ -442,9 +442,21 @@ def _find_post_url(page, blog):
     return ""
 
 
+def _goto(page, url, tries=3):
+    """티스토리가 가끔 1분 넘게 응답이 없다. 아직 글을 올리기 전이라 다시 열어도 안전하다."""
+    for i in range(tries):
+        try:
+            return page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        except Exception as e:
+            if i + 1 == tries:
+                raise
+            print("관리 화면이 안 열림(%s) → 다시 시도" % type(e).__name__)
+            time.sleep(10)
+
+
 def _ensure_login(ctx, page, url, state):
     """url(관리 화면)을 열고, 로그인 화면으로 가면 저장된 쿠키 후보·시크릿 쿠키로 다시 시도."""
-    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    _goto(page, url)
     time.sleep(2)
     if _is_login_page(page.url):
         # 티스토리는 로그인 쿠키(TSSESSION)를 새 값으로 바꿔 주기도 해서, 저장된 상태에
@@ -464,7 +476,7 @@ def _ensure_login(ctx, page, url, state):
             seen_v.add(ck["value"])
             ctx.clear_cookies()
             ctx.add_cookies(base + [dict(ck, domain=".tistory.com", path="/")])
-            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            _goto(page, url)
             time.sleep(2)
             if not _is_login_page(page.url):
                 print("로그인 됨(후보 %d/%d)" % (i + 1, len(cands)))
@@ -475,7 +487,7 @@ def _ensure_login(ctx, page, url, state):
         print("로그인 필요 → 카카오 로그인 시도")
         kakao_login(page)
         save_state_dict(ctx.storage_state())
-        page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        _goto(page, url)
         time.sleep(2)
         if _is_login_page(page.url):
             raise LoginExpired("다시 로그인했지만 관리 화면이 안 열림")
