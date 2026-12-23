@@ -672,6 +672,68 @@ def _tavily(query, **opts):
         return json.loads(r.read().decode("utf-8")).get("results") or []
 
 
+_robots = {}
+
+
+def _robots_ok(url):
+    """그 사이트의 robots.txt 가 막아 둔 페이지는 열지 않는다. 확인이 안 되면 열지 않음."""
+    import urllib.robotparser
+    u = urllib.parse.urlsplit(url)
+    base = "%s://%s" % (u.scheme, u.netloc)
+    if base not in _robots:
+        rp = urllib.robotparser.RobotFileParser()
+        try:
+            rp.parse(http_get(base + "/robots.txt", timeout=6).decode("utf-8", "replace").splitlines())
+        except urllib.error.HTTPError as e:
+            rp.parse([] if e.code in (404, 410) else ["User-agent: *", "Disallow: /"])
+        except Exception:
+            rp.parse(["User-agent: *", "Disallow: /"])
+        _robots[base] = rp
+    return _robots[base].can_fetch("*", url)
+
+
+def article_text(url):
+    """기사 페이지에서 본문 문장만 뽑는다. 못 읽으면 빈 문자열."""
+    try:
+        if not url.startswith("http") or not _robots_ok(url):
+            return ""
+        raw = http_get(url, timeout=10)[:1500000]
+        m = re.search(rb'charset=["\']?([\w-]+)', raw[:4000], re.I)
+        t = raw.decode(m.group(1).decode() if m else "utf-8", "replace")
+    except Exception:
+        return ""
+    t = re.sub(r"(?is)<(script|style|noscript|header|footer|nav|aside|form|iframe)\b.*?</\1>|<!--.*?-->", " ", t)
+    t = re.sub(r"(?i)<(?:br|/?p|/?div|/?li|/?h\d|/?tr|/?td|/?section|/?article|/?figcaption|/?ul)\b[^>]*>", "\n", t)
+    t = html.unescape(re.sub(r"<[^>]+>", "", t))
+    out, seen = [], set()
+    for line in t.split("\n"):
+        line = re.sub(r"\s+", " ", line).strip()
+        # 메뉴·기사 목록은 짧거나 마침표가 없다. 문장으로 끝나는 줄만 남긴다
+        if len(line) < 30 or not re.search(r"[다요죠까]\.", line) or line in seen \
+                or re.search(r"무단.{0,6}(전재|복제|배포)|저작권자|기사제보|구독하기|사전 동의|더 자주 볼 수|자동 요약된", line):
+            continue
+        seen.add(line)
+        out.append(line)
+    return "\n".join(out)[:4000]
+
+
+def fill_articles(items, urls):
+    """검색 결과의 본문이 짧으면 기사 페이지를 직접 열어 채운다(동시에 열어 10여 초 안에 끝남)."""
+    from concurrent.futures import ThreadPoolExecutor
+    need = [i for i, it in enumerate(items) if len(it[2]) < 1200]
+    if not need:
+        return items
+    with ThreadPoolExecutor(5) as ex:
+        texts = list(ex.map(lambda i: article_text(urls[i]), need))
+    items, got = list(items), 0
+    for i, t in zip(need, texts):
+        if len(t) > len(items[i][2]):
+            items[i] = (items[i][0], items[i][1], t)
+            got += 1
+    print("   기사 페이지 직접 읽기: %d건 중 %d건" % (len(need), got))
+    return items
+
+
 def research_tavily(keyword, now):
     """Tavily 검색(무료 월 1,000회)으로 최근 기사 원문을 모은다."""
     try:
@@ -681,17 +743,34 @@ def research_tavily(keyword, now):
     except urllib.error.HTTPError as e:
         raise RuntimeError("Tavily HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:200]))
     seen, items, urls = set(), [], []
-    for r in res:
-        url = r.get("url") or ""
-        content = (r.get("raw_content") or r.get("content") or "").strip()
-        content = re.sub(r"\s+", " ", content)
-        if not content or url in seen:
-            continue
-        seen.add(url)
-        items.append((r.get("published_date") or "", (r.get("title") or "").strip(), content[:4000]))
-        urls.append(url)
+
+    def add(results):
+        """새 기사만 추가하고, 짧은 것은 기사 페이지를 직접 열어 채운다."""
+        new, nurls = [], []
+        for r in results:
+            url = r.get("url") or ""
+            content = re.sub(r"\s+", " ", (r.get("raw_content") or r.get("content") or "")).strip()
+            if not content or url in seen:
+                continue
+            seen.add(url)
+            new.append((r.get("published_date") or "", (r.get("title") or "").strip(), content[:4000]))
+            nurls.append(url)
+        items.extend(fill_articles(new, nurls))
+        urls.extend(nurls)
+
+    add(res)
+    if len(res) < 10 and sum(len(x[2]) for x in items) < 2500:
+        # 그래도 재료가 적을 때만 한 번 더 검색한다(무료 월 1,000회를 아끼려고)
+        try:
+            add(_tavily(keyword, topic="general", time_range="week"))
+            print("   재료가 적어 한 번 더 검색: 기사 %d건" % len(items))
+        except Exception as e:
+            print("   추가 검색 실패: %s" % type(e).__name__)
     if len(items) < 2:
         return "NO_INFO", []
+    # 내용이 많은 기사부터(재료가 되는 것은 앞에, 사진 기사·단신은 뒤에)
+    order = sorted(range(len(items)), key=lambda i: -len(items[i][2]))[:10]
+    items, urls = [items[i] for i in order], [urls[i] for i in order]
     # 예전에는 AI 가 메모로 줄인 뒤 그 메모만 보고 썼는데, 줄이는 과정에서 내용이 많이 빠져
     # 글이 빈약해졌다. 원문을 그대로 넘기면 재료가 풍부하고 AI 요청도 절반으로 준다.
     return "\n\n".join("[%s] %s\n%s" % (d[:16], t, c) for d, t, c in items[:10]), urls[:10]
