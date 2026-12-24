@@ -222,8 +222,15 @@ def is_due(state, now):
            for h in state["history"]):
         print("20분 안에 글 생성 오류가 있어 쉼")
         return False
+    # 이 서버에서 티스토리가 안 열린 경우는 서버가 바뀌면 되는 일이 많아 3분만 쉰다.
+    # 1시간 안에 3번 넘게 그러면 티스토리 쪽 문제로 보고 아래 20분 규칙을 따른다.
+    net = [h for h in state["history"] if h.get("error") == "net"
+           and now.timestamp() - h.get("ts", 0) < 3600]
+    if net and now.timestamp() - net[-1].get("ts", 0) < (180 if len(net) <= 3 else 1200):
+        print("방금 티스토리가 안 열려서 잠시 쉼")
+        return False
     # 연속 실패로 계속 재시도하지 않게, 최근 실패 직후 20분은 쉼
-    if any(not h.get("ok") and not h.get("skipped")
+    if any(not h.get("ok") and not h.get("skipped") and h.get("error") != "net"
            and now.timestamp() - h.get("ts", 0) < 1200 for h in state["history"]):
         print("20분 안에 실패한 기록이 있어 이번엔 쉼")
         return False
@@ -342,17 +349,28 @@ def recent_entries(state, now, hours=REPEAT_HOURS):
 TOPICS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "topics.txt")
 
 
+TOPIC_NOTES = {}
+
+
 def queued_topics(state, now):
-    """topics.txt 에 '날짜 | 주제' 로 적어 둔 것 중 오늘 것. 평소 발행 차례에 실시간 검색어보다
-    먼저 쓰므로 하루 15개 한도 안에 들어간다. 이미 썼거나 시도한 주제는 뺀다."""
+    """topics.txt 에 '날짜 | 주제 | 꼭 지킬 사실(선택)' 로 적어 둔 것 중 오늘 것. 평소 발행 차례에
+    실시간 검색어보다 먼저 쓰므로 하루 15개 한도 안에 들어간다. 이미 썼거나 시도한 주제는 뺀다."""
     try:
         with open(TOPICS_FILE, encoding="utf-8") as f:
-            rows = [x.split("|", 1) for x in f if "|" in x and not x.startswith("#")]
+            rows = [[c.strip() for c in x.split("|")] for x in f
+                    if "|" in x and not x.startswith("#")]
     except OSError:
         return []
-    tried = {norm_kw(h.get("keyword", "")) for h in state["history"]}
-    return [t.strip() for d, t in rows
-            if d.strip() == now.strftime("%Y-%m-%d") and norm_kw(t) not in tried]
+    # 글쓰기 화면이 안 열려 실패한 것은 올라가지 않은 게 확실하므로 다시 쓴다
+    tried = {norm_kw(h.get("keyword", "")) for h in state["history"]
+             if not (not h.get("ok") and "Page.goto: Timeout" in (h.get("error") or ""))}
+    out = []
+    for r in rows:
+        if r[0] == now.strftime("%Y-%m-%d") and r[1] and norm_kw(r[1]) not in tried:
+            out.append(r[1])
+            if len(r) > 2 and r[2]:
+                TOPIC_NOTES[r[1]] = r[2]
+    return out
 
 
 def pick_candidates(keywords, state, now):
@@ -946,6 +964,8 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
                       "자세히 쓰고, 어느 해 기준인지 분명히 밝힌다. 지난해 기준과 올해·내년 기준을 섞지 않는다)"
                       % keyword),
            "recent": "\n".join("- " + t for t in recent_titles) or "(없음)"})
+    if TOPIC_NOTES.get(keyword):
+        prompt += "\n[꼭 지킬 사실: 메모와 다르면 이쪽을 따른다]\n" + TOPIC_NOTES[keyword]
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -1466,6 +1486,19 @@ def generate(keyword, rank, state, now, stamp):
     }
 
 
+def site_ok():
+    for i in range(3):
+        try:
+            http_get("https://%s.tistory.com/robots.txt" % BLOG, timeout=20)
+            return True
+        except urllib.error.HTTPError:
+            return True      # 응답이 오면 연결은 되는 것
+        except Exception as e:
+            print("티스토리 연결 확인 실패: %s" % type(e).__name__)
+            time.sleep(5)
+    return False
+
+
 def main():
     args = sys.argv[1:]
     mode = args[0] if args else "normal"
@@ -1539,6 +1572,15 @@ def main():
 
     if mode == "normal" and not is_due(state, now):
         return
+
+    if mode == "normal":
+        # 글을 다 쓴 뒤에야 티스토리가 안 열리는 걸 알면 AI 사용량만 버린다. 먼저 확인한다.
+        if not site_ok():
+            state["history"].append({"date": now.strftime("%Y-%m-%d"), "ts": now.timestamp(),
+                                     "keyword": "", "ok": False, "error": "net"})
+            save_state(state)
+            print("이 서버에서 티스토리가 안 열림 → 글을 쓰지 않고 다음 실행(다른 서버)에서 다시")
+            return
 
     if forced_kw:
         cands = [(0, forced_kw, "manual")]
@@ -1617,6 +1659,13 @@ def main():
         state["history"].append(entry)
         save_state(state)
         sys.exit(2)
+    except tistory_upload.SiteUnreachable as e:
+        # 올라가지 않은 게 확실하므로 키워드를 막지 않고 다음 실행에서 다시 쓴다
+        entry.update(ok=False, error="net", keyword="")
+        state["history"].append(entry)
+        save_state(state)
+        print("발행 못함(%s) → 다음 실행에서 다시" % e)
+        return
     except tistory_upload.EmptyPost as e:
         # 발행은 됐으므로 ok=True 로 남겨 같은 키워드를 다시 쓰지 않게 하고, 24시간 멈춘다
         entry.update(ok=True, error="empty", url="")

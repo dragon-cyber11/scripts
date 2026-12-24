@@ -45,6 +45,10 @@ class LoginExpired(Exception):
     pass
 
 
+class SiteUnreachable(Exception):
+    """글쓰기 화면이 아예 안 열림. 글을 올리기 전이라 다시 시도해도 중복되지 않는다."""
+
+
 class EmptyPost(Exception):
     """글은 발행됐는데 본문이 비어 있음. 자동 발행을 멈춰야 한다."""
 
@@ -449,7 +453,7 @@ def _goto(page, url, tries=3):
             return page.goto(url, wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
             if i + 1 == tries:
-                raise
+                raise SiteUnreachable("티스토리 관리 화면이 안 열림: %s" % type(e).__name__)
             print("관리 화면이 안 열림(%s) → 다시 시도" % type(e).__name__)
             time.sleep(10)
 
