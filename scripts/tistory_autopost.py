@@ -339,6 +339,22 @@ def recent_entries(state, now, hours=REPEAT_HOURS):
     return [h for h in state["history"] if h.get("ts", 0) >= cutoff]
 
 
+TOPICS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "topics.txt")
+
+
+def queued_topics(state, now):
+    """topics.txt 에 '날짜 | 주제' 로 적어 둔 것 중 오늘 것. 평소 발행 차례에 실시간 검색어보다
+    먼저 쓰므로 하루 15개 한도 안에 들어간다. 이미 썼거나 시도한 주제는 뺀다."""
+    try:
+        with open(TOPICS_FILE, encoding="utf-8") as f:
+            rows = [x.split("|", 1) for x in f if "|" in x and not x.startswith("#")]
+    except OSError:
+        return []
+    tried = {norm_kw(h.get("keyword", "")) for h in state["history"]}
+    return [t.strip() for d, t in rows
+            if d.strip() == now.strftime("%Y-%m-%d") and norm_kw(t) not in tried]
+
+
 def pick_candidates(keywords, state, now):
     """최근 48시간 안에 쓴(또는 건너뛴·실패한) 키워드와 같은 이슈는 뺀다.
     실패한 것도 빼는 이유: 발행 직후 단계에서 실패하면 실제로는 올라갔을 수 있어서
@@ -628,11 +644,11 @@ RESEARCH_RULES = (
     "  자료가 충분하면 40~70줄(3,000자 이상)이 되어도 좋다. 이 메모가 글의 유일한 재료다.")
 
 
-def research(keyword, now):
+def research(keyword, now, wide=False):
     """(사실 메모, 출처 목록). Tavily → 네이버 → Gemini 구글 검색 순으로 되는 것을 쓴다."""
     global _grounding_off
     if os.environ.get("TAVILY_API_KEY", "").strip():
-        return research_tavily(keyword, now)
+        return research_tavily(keyword, now, wide)
     if os.environ.get("NAVER_CLIENT_ID", "").strip():
         return research_naver(keyword, now)
     if not _grounding_off and not use_claude():   # 구글 검색 연결은 Gemini 전용
@@ -734,12 +750,16 @@ def fill_articles(items, urls):
     return items
 
 
-def research_tavily(keyword, now):
-    """Tavily 검색(무료 월 1,000회)으로 최근 기사 원문을 모은다."""
+def research_tavily(keyword, now, wide=False):
+    """Tavily 검색(무료 월 1,000회)으로 최근 기사 원문을 모은다.
+    wide 는 직접 고른 주제용: 제도·세금 정보는 최근 며칠 뉴스에 없을 수 있어 한 달치를 본다."""
     try:
-        res = _tavily(keyword + " 뉴스", topic="news", days=3)
+        if wide:
+            res = _tavily(keyword, topic="general", time_range="month")
+        else:
+            res = _tavily(keyword + " 뉴스", topic="news", days=3)
         if len(res) < 3:
-            res += _tavily(keyword, topic="general", time_range="week")
+            res += _tavily(keyword, topic="general", time_range="year" if wide else "week")
     except urllib.error.HTTPError as e:
         raise RuntimeError("Tavily HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:200]))
     seen, items, urls = set(), [], []
@@ -762,7 +782,7 @@ def research_tavily(keyword, now):
     if len(res) < 10 and sum(len(x[2]) for x in items) < 2500:
         # 그래도 재료가 적을 때만 한 번 더 검색한다(무료 월 1,000회를 아끼려고)
         try:
-            add(_tavily(keyword, topic="general", time_range="week"))
+            add(_tavily(keyword, topic="general", time_range="year" if wide else "week"))
             print("   재료가 적어 한 번 더 검색: 기사 %d건" % len(items))
         except Exception as e:
             print("   추가 검색 실패: %s" % type(e).__name__)
@@ -921,7 +941,9 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "    value 는 25자 이내로 짧게. 정리할 숫자·일정이 2개 미만이면 빈 배열.\n"
         % {"now": now.strftime("%Y년 %m월 %d일 %H시"), "kw": keyword, "rank": rank, "facts": facts,
            "kwline": ("실시간 검색어 키워드: %s (현재 %s위)" % (keyword, rank)) if rank else
-                     ("주제: %s (블로그 주인이 고른 주제. 지금 알아야 할 내용을 한눈에 정리하는 글로)"
+                     ("주제: %s (블로그 주인이 고른 주제. 지금 알아야 할 내용을 한눈에 정리하는 글로.\n"
+                      "이미 쓴 글과 일부 겹쳐도 건너뛰지 말고 이 주제에만 집중한다. 대상·금액·기한·신청 방법을\n"
+                      "자세히 쓰고, 어느 해 기준인지 분명히 밝힌다. 지난해 기준과 올해·내년 기준을 섞지 않는다)"
                       % keyword),
            "recent": "\n".join("- " + t for t in recent_titles) or "(없음)"})
     body = {
@@ -1404,7 +1426,7 @@ def display_keyword(keyword, short):
 def generate(keyword, rank, state, now, stamp):
     """글 하나 만들기. skip 이면 None."""
     print("── 키워드 시도 (%s위)" % rank)
-    facts, sources = research(keyword, now)
+    facts, sources = research(keyword, now, wide=not rank)
     if not facts or facts.lstrip().startswith("NO_INFO"):
         print("   자료 없음 → 건너뜀")
         return None
@@ -1521,7 +1543,15 @@ def main():
     if forced_kw:
         cands = [(0, forced_kw, "manual")]
     else:
-        cands = pick_candidates(fetch_keywords(), state, now)
+        cands = [(0, t, "manual") for t in queued_topics(state, now)]
+        if cands:
+            print("오늘 넣기로 한 주제 %d개 남음 → 먼저 씀" % len(cands))
+        try:
+            cands += pick_candidates(fetch_keywords(), state, now)
+        except Exception as e:
+            if not cands:
+                raise
+            print("실시간 검색어 못 받음: %s" % type(e).__name__)
     if not cands:
         alert("티스토리 자동글: 쓸 수 있는 실시간 키워드가 없음")
         return
