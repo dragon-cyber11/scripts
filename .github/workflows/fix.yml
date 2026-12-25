@@ -1,0 +1,54 @@
+# 이미 올라간 글 고치기(문단 지우기·비공개). 작업표는 해시로만 받는다. 설명: scripts/tistory_fix.py
+name: Fix
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: '작업표(JSON)'
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: daily               # 글 올리기와 같은 로그인을 쓰므로 겹치지 않게
+      cancel-in-progress: false
+    env:
+      TISTORY_BLOG: ${{ secrets.TISTORY_BLOG }}
+      TISTORY_STATE_KEY: ${{ secrets.TISTORY_STATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Sync to latest
+        run: git fetch origin main && git reset --hard origin/main
+      - name: Install Playwright
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
+          python3 -m pip install --quiet --break-system-packages playwright cryptography \
+            || python3 -m pip install --quiet playwright cryptography
+          python3 -m playwright install --with-deps chromium || python3 -m playwright install chromium
+      - name: Fix posts
+        env:
+          TISTORY_COOKIE: ${{ secrets.TISTORY_COOKIE }}
+          KAKAO_ID: ${{ secrets.KAKAO_ID }}
+          KAKAO_PW: ${{ secrets.KAKAO_PW }}
+        run: PYTHONPATH=scripts python3 scripts/tistory_fix.py
+      - name: Commit state
+        if: always()
+        run: |
+          [ -f .state/tistory_state.enc ] || exit 0
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          for i in 1 2 3 4 5; do
+            git add .state/tistory_state.enc
+            git commit -q -m "state" || true
+            git push -q && exit 0
+            git fetch origin main && git reset --mixed origin/main
+            sleep 3
+          done

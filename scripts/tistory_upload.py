@@ -671,3 +671,119 @@ def keepalive(blog, headless=True):
             save_state_dict(st_now)
         finally:
             browser.close()
+
+
+def edit_posts(blog, jobs, apply_edits, headless=True):
+    """이미 올라간 글을 열어 고치고 다시 저장한다(작업표 설명은 tistory_fix.py). 실패한 개수를 돌려준다.
+    로그에는 글 번호 대신 순번만 찍는다."""
+    from playwright.sync_api import sync_playwright
+    state = load_state_dict()
+    bad = 0
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=headless, args=["--lang=ko-KR"])
+        ctx = browser.new_context(storage_state=state, locale="ko-KR",
+                                  timezone_id="Asia/Seoul", user_agent=UA,
+                                  viewport={"width": 1920, "height": 1080})
+        page = ctx.new_page()
+
+        def on_dialog(d):
+            msg = d.message or ""
+            if re.search(r"HTML|모드|전환|떠나|나가", msg) and "이어서" not in msg:
+                d.accept()
+            else:
+                d.dismiss()
+        page.on("dialog", on_dialog)
+        try:
+            _ensure_login(ctx, page, "https://%s.tistory.com/manage" % blog, state)
+            for i, job in enumerate(jobs, 1):
+                try:
+                    _edit_one(page, blog, job, apply_edits)
+                    print("%d/%d 완료%s" % (i, len(jobs), " (비공개)" if job.get("private") else ""))
+                except Exception as e:
+                    bad += 1
+                    print("%d/%d 실패: %s %s" % (i, len(jobs), type(e).__name__, str(e).split("\n")[0][:80]
+                                               .replace(blog, "***")))
+                    if bad >= 2:
+                        dump_ui(page, "고치기 실패")
+                        print("두 번 실패해서 멈춤")
+                        break
+                time.sleep(4)
+            save_state_dict(_clean_state(ctx.storage_state()))
+        finally:
+            browser.close()
+    return bad
+
+
+def _remove_tags(page, hashes):
+    """해시(공백·# 제외한 태그 글자)가 맞는 태그의 지우기 버튼을 누른다. 못 지워도 글 고치기는 계속한다."""
+    digest = lambda t: hashlib.sha256(re.sub(r"[\s#]+", "", t).encode("utf-8")).hexdigest()[:16]
+    find = r"""() => { const box = document.querySelector('#tagText'); if (!box) return [];
+        let a = box; for (let k = 0; k < 4 && a.parentElement; k++) { a = a.parentElement;
+            if (a.querySelectorAll('button, a.btn_delete, .btn_delete').length) break; }
+        window.__tagBtns = [...a.querySelectorAll('button, .btn_delete')];
+        return window.__tagBtns.map(b => { const p = b.parentElement.cloneNode(true);
+            p.querySelectorAll('button, .btn_delete, input').forEach(x => x.remove());
+            return p.textContent; }); }"""
+    done = 0
+    for _ in range(len(hashes)):
+        texts = page.evaluate(find)
+        idx = next((i for i, t in enumerate(texts) if digest(t) in hashes), None)
+        if idx is None:
+            break
+        page.evaluate("i => window.__tagBtns[i].click()", idx)
+        time.sleep(0.5)
+        if len(page.evaluate(find)) < len(texts):
+            done += 1
+    print("   태그 %d개 중 %d개 지움" % (len(hashes), done))
+    if done < len(hashes):
+        print("   태그 영역: " + page.evaluate(r"""() => { let a = document.querySelector('#tagText'), o = [];
+            for (let k = 0; a && k < 4; k++, a = a.parentElement)
+                o.push(a.tagName + '#' + a.id + '.' + (a.className || '') + ' 버튼' + a.querySelectorAll('button').length
+                       + ' 자식 ' + [...a.children].map(c => c.tagName + '.' + (c.className || '')).slice(0, 4).join(','));
+            return o.join(' | '); }"""))
+
+
+def _edit_one(page, blog, job, apply_edits):
+    _goto(page, "https://%s.tistory.com/manage/newpost/%d?type=post&returnURL=ENTRY" % (blog, int(job["id"])))
+    page.wait_for_selector("#post-title-inp", timeout=30000)
+    # 기존 글이 편집기에 다 불러와질 때까지
+    src = ""
+    for _ in range(30):
+        time.sleep(1)
+        cur = _editor_content(page)
+        if len(_plain(cur)) > 200 and cur == src and page.input_value("#post-title-inp").strip():
+            break
+        src = cur
+    else:
+        raise RuntimeError("기존 글을 불러오지 못함")
+    count = lambda s: len(IMG_TOKEN_RE.findall(s)) + len(re.findall(r"<img", s))
+    if job.get("del") or job.get("cut"):
+        new, missing = apply_edits(src, job.get("del") or [], job.get("cut") or [])
+        if missing:
+            raise RuntimeError("지울 곳 %d개를 못 찾아 건드리지 않음" % missing)
+        if count(new) != count(src) or len(_plain(new)) < 400:
+            raise RuntimeError("고친 결과가 이상해서 건드리지 않음")
+        page.evaluate("""v => { const ed = tinymce.activeEditor;
+            ed.setContent(v); ed.undoManager && ed.undoManager.add();
+            ed.setDirty && ed.setDirty(true); ed.fire('change'); ed.fire('input');
+            ed.save && ed.save(); }""", new)
+        time.sleep(1)
+        got = _editor_content(page)
+        if _plain(got) != _plain(new) or count(got) != count(src):
+            raise RuntimeError("고친 본문이 편집기에 그대로 들어가지 않음")
+        print("   글자 %d → %d, 사진 %d장 유지" % (len(_plain(src)), len(_plain(got)), count(got)))
+    if job.get("untag"):
+        _remove_tags(page, job["untag"])
+    _smart_click(page, "#publish-layer-btn")
+    time.sleep(1.5)
+    want = "private" if job.get("private") else "public"
+    radio = page.locator("#" + VIS_IDS[want])
+    if not radio.count():
+        raise RuntimeError("공개 설정을 찾지 못함")
+    radio.check(force=True)
+    time.sleep(0.5)
+    if not radio.is_checked():
+        raise RuntimeError("공개 설정이 바뀌지 않음")
+    _smart_click(page, "#publish-btn")
+    page.wait_for_url(lambda u: "/manage/newpost" not in u, timeout=60000)
+    time.sleep(1)
