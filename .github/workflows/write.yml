@@ -1,0 +1,64 @@
+# 직접 쓴 글 올리기(AI 안 씀). 글은 작업표(JSON)로 받고 로그에 남기지 않는다. 설명: scripts/tistory_own.py
+name: Write
+on:
+  workflow_dispatch:
+    inputs:
+      post:
+        description: '작업표(JSON)'
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: daily               # 글 올리기와 같은 로그인을 쓰므로 겹치지 않게
+      cancel-in-progress: false
+    env:
+      TISTORY_BLOG: ${{ secrets.TISTORY_BLOG }}
+      TISTORY_STATE_KEY: ${{ secrets.TISTORY_STATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Sync to latest
+        run: git fetch origin main && git reset --hard origin/main
+      # 가끔 티스토리에 접속이 안 되는 러너가 걸린다. 설치 전에 확인하고 바로 끝내서 다시 돌리기 쉽게 한다.
+      - name: Can this runner reach the site?
+        run: |
+          for i in 1 2; do
+            curl -sS -m 12 -o /dev/null "https://$TISTORY_BLOG.tistory.com/manage" 2>/dev/null && exit 0
+            sleep 2
+          done
+          echo "이 러너에서는 접속이 안 됨"; exit 1
+      - name: Install fonts and Playwright
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
+          (sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk) >/dev/null 2>&1 || true
+          python3 -m pip install --quiet --break-system-packages playwright cryptography pillow \
+            || python3 -m pip install --quiet playwright cryptography pillow
+          python3 -m playwright install --with-deps chromium || python3 -m playwright install chromium
+      - name: Write post
+        env:
+          TISTORY_COOKIE: ${{ secrets.TISTORY_COOKIE }}
+          KAKAO_ID: ${{ secrets.KAKAO_ID }}
+          KAKAO_PW: ${{ secrets.KAKAO_PW }}
+        run: PYTHONPATH=scripts python3 scripts/tistory_own.py
+      - name: Commit state
+        if: always()
+        run: |
+          [ -f .state/posted.enc ] || exit 0
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          for i in 1 2 3 4 5; do
+            git add .state/posted.enc
+            [ -f .state/tistory_state.enc ] && git add .state/tistory_state.enc
+            git commit -q -m "state" || true
+            git push -q && exit 0
+            git fetch origin main && git reset --mixed origin/main
+            sleep 3
+          done

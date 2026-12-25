@@ -415,6 +415,54 @@ def _set_category(page, category):
         print("카테고리 설정 실패(계속 진행): %s" % e)
 
 
+def _has_category(page, category):
+    """글쓰기 화면의 카테고리 목록에 이 이름이 있는지."""
+    _smart_click(page, "#category-btn")
+    time.sleep(0.8)
+    flat = lambda t: re.sub(r"\s+", "", t or "")
+    names = page.locator("#category-list [role=option], #category-list .mce-menu-item, "
+                         "#category-list li, #category-list div").all_inner_texts()
+    page.keyboard.press("Escape")
+    time.sleep(0.3)
+    return any(flat(category) == flat(n).lstrip("-") for n in names)
+
+
+def make_category(page, blog, name):
+    """관리 화면에서 카테고리를 하나 더한다. 이미 있는 카테고리는 건드리지 않는다."""
+    _goto(page, "https://%s.tistory.com/manage/category" % blog)
+    time.sleep(3)
+    show = lambda: page.evaluate(r"""() => [...document.querySelectorAll('button, a[role=button], input, .btn_g, [class*=btn]')]
+        .filter(e => e.offsetParent !== null).map(e => e.tagName.toLowerCase() + '.' + String(e.className).slice(0, 40)
+        + ':' + ((e.innerText || e.placeholder || '').match(/카테고리|추가|저장|확인|취소|수정|이동|삭제|변경|입력|이름|주제/g) || [e.type || '…'])
+          .join('')).slice(0, 60)""")      # 공개 로그라 정해 둔 낱말만 찍는다
+    add = page.get_by_text(re.compile(r"^\s*카테고리\s*추가\s*$"))
+    if not add.count():
+        print("[카테고리 화면] %s" % " / ".join(show()))
+        raise RuntimeError("카테고리 추가 단추를 못 찾음")
+    before = page.locator("input[type=text]:visible, input:not([type]):visible").count()
+    add.last.click()
+    time.sleep(1.5)
+    boxes = page.locator("input[type=text]:visible, input:not([type]):visible")
+    if boxes.count() <= before:
+        print("[추가 누른 뒤] %s" % " / ".join(show()))
+        raise RuntimeError("카테고리 이름 칸이 안 나옴")
+    boxes.last.fill(name)
+    time.sleep(0.5)
+    ok = page.get_by_text(re.compile(r"^\s*확인\s*$"))
+    if ok.count():
+        ok.last.click()
+    else:
+        boxes.last.press("Enter")
+    time.sleep(1.5)
+    save = page.get_by_text(re.compile(r"^\s*변경\s*사항\s*저장\s*$"))
+    if not save.count():
+        print("[이름 넣은 뒤] %s" % " / ".join(show()))
+        raise RuntimeError("변경사항 저장 단추를 못 찾음")
+    save.last.click()
+    time.sleep(3)
+    print("카테고리 저장 누름")
+
+
 def _set_tags(page, tags):
     box = _first_visible(page, ["#tagText", 'input[placeholder*="태그"]'])
     if box is None:
@@ -509,7 +557,7 @@ def with_alt(tok, alt):
 
 
 def publish(blog, title, html_body, images, tags, category="", visibility="private", alts=None,
-            headless=True):
+            new_category=False, headless=True):
     """발행하고 글 주소를 돌려준다(못 찾으면 빈 문자열). 실패하면 예외."""
     from playwright.sync_api import sync_playwright
 
@@ -539,8 +587,18 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
             page.wait_for_selector("#post-title-inp", timeout=30000)
             time.sleep(1.5)
 
+            if new_category and not _has_category(page, category):
+                print("카테고리가 아직 없음 → 새로 만듦")
+                make_category(page, blog, category)
+                _goto(page, "https://%s.tistory.com/manage/newpost/?type=post&returnURL=ENTRY" % blog)
+                page.wait_for_selector("#post-title-inp", timeout=30000)
+                time.sleep(1.5)
+                if not _has_category(page, category):
+                    dump_ui(page, "새 카테고리가 목록에 없음")
+                    raise RuntimeError("새 카테고리를 만들지 못함 → 글을 올리지 않음")
+
             # 1) 사진 올리기 (순서대로 업로드 → 에디터에 생긴 사진 코드 순서와 같음)
-            order = [k for k in ("IMG_CARD", "IMG_PHOTO", "IMG_PHOTO2") if images.get(k)]
+            order = [k for k in dict.fromkeys(re.findall(r"\{\{(IMG_[A-Z0-9]+)\}\}", html_body)) if images.get(k)]
             for k in order:
                 _upload_image(page, os.path.abspath(images[k]))
                 time.sleep(1)
