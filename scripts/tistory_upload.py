@@ -497,7 +497,18 @@ def _ensure_login(ctx, page, url, state):
             raise LoginExpired("다시 로그인했지만 관리 화면이 안 열림")
 
 
-def publish(blog, title, html_body, images, tags, category="", visibility="private",
+def with_alt(tok, alt):
+    """사진 코드에 대체 텍스트(사진 설명)를 넣는다. 이미지 검색과 화면 낭독기가 읽는다."""
+    alt = re.sub(r"\s+", " ", re.sub(r"[^가-힣A-Za-z0-9 ,.%·-]", " ", alt)).strip()[:80]
+    if not alt or re.search(r'"alt"\s*:\s*"[^"]|\balt="[^"]', tok):
+        return tok
+    if tok.startswith("[##_Image|"):
+        new = re.sub(r'"alt"\s*:\s*""\s*,?\s*', "", tok)
+        return re.sub(r'\|\{(?=")', lambda m: '|{"alt":"%s",' % alt, new, count=1)
+    return re.sub(r"<img\b(?:\s+alt=\"\")?", lambda m: '<img alt="%s"' % alt, tok, count=1)
+
+
+def publish(blog, title, html_body, images, tags, category="", visibility="private", alts=None,
             headless=True):
     """발행하고 글 주소를 돌려준다(못 찾으면 빈 문자열). 실패하면 예외."""
     from playwright.sync_api import sync_playwright
@@ -551,6 +562,7 @@ def publish(blog, title, html_body, images, tags, category="", visibility="priva
                     return None
                 f = html_body
                 for k, tok in zip(order, tokens[-len(order):] if order else []):
+                    tok = with_alt(tok, (alts or {}).get(k) or "")
                     f = f.replace("{{%s}}" % k, tok if tok.startswith("<") else "<p>%s</p>" % tok)
                 return re.sub(r"\{\{IMG_[A-Z0-9]+\}\}", "", f)
 
