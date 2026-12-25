@@ -719,15 +719,16 @@ def _remove_tags(page, hashes):
     digest = lambda t: hashlib.sha256(re.sub(r"[\s#]+", "", t).encode("utf-8")).hexdigest()[:16]
     try:                        # 태그 칸은 편집기보다 늦게 생긴다
         page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
-        page.wait_for_selector('#tagText, input[placeholder*="태그"]', state="attached", timeout=30000)
-        time.sleep(2)
+        page.wait_for_selector('#tagText, input[placeholder*="태그"]', state="attached", timeout=6000)
+        time.sleep(1)
     except Exception:
         pass
     pick = """document.querySelector('#tagText') || document.querySelector('input[placeholder*="태그"]')"""
     # 입력칸에서 위로 올라가며 지우기 버튼(또는 delete/del/remove/close 류 이름)이 있는 묶음을 찾는다
     btn = "button, [class*=del], [class*=Del], [class*=remove], [class*=close]"
-    find = """() => { const box = %s; if (!box) return [];
-        let a = box; for (let k = 0; k < 5 && a.parentElement; k++) { a = a.parentElement;
+    # 태그가 10개로 꽉 차면 입력칸이 사라진다. 그때는 화면 전체의 지우기 버튼에서 찾는다(해시가 맞는 것만 누름).
+    find = """() => { const box = %s;
+        let a = box || document.body; if (box) for (let k = 0; k < 5 && a.parentElement; k++) { a = a.parentElement;
             if (a.querySelectorAll('%s').length) break; }
         window.__tagBtns = [...a.querySelectorAll('%s')];
         return window.__tagBtns.map(b => { const p = b.parentElement.cloneNode(true);
@@ -751,8 +752,8 @@ def _remove_tags(page, hashes):
                     [...a.children].map(c => c.tagName + '.' + (c.getAttribute('class') || '')
                         + '(' + [...c.children].map(d => d.tagName + '.' + (d.getAttribute('class') || '')).slice(0, 4).join(',') + ')')
                     .slice(0, 5).join(' ') + ']');
-            return o.join(' | ') || '입력칸 없음: ' + [...document.querySelectorAll('input,textarea')]
-                .map(e => e.id + '/' + e.className + '/' + e.placeholder).join(', '); }""" % pick))
+            return o.join(' | ') || '입력칸 없음: ' + [...document.querySelectorAll('[class*=tag], [id*=tag]')]
+                .map(e => e.tagName + '#' + e.id + '.' + (e.getAttribute('class') || '')).slice(0, 25).join(', '); }""" % pick))
 
 
 def _edit_one(page, blog, job, apply_edits):
