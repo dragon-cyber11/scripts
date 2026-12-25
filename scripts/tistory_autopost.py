@@ -86,7 +86,7 @@ TARGET_CHARS = 3500
 MIN_GAP_MINUTES = 35      # 평소 글과 글 사이 최소 간격
 CATCHUP_GAP_MINUTES = 15  # 밀린 글을 자정 전까지 채워야 할 때 줄일 수 있는 최소 간격
 REPEAT_HOURS = 48         # 같은 키워드는 이 시간 안에 다시 안 씀
-MAX_TRIES = 5             # 한 번 실행에서 skip 되면 다음 키워드로 넘어가는 최대 횟수
+MAX_TRIES = 8             # 한 번 실행에서 skip 되면 다음 키워드로 넘어가는 최대 횟수
 HISTORY_MAX = 600
 
 CARD_FONT_PATHS = [
@@ -698,7 +698,8 @@ TAVILY_URL = "https://api.tavily.com/search"
 def _tavily(query, **opts):
     key = os.environ["TAVILY_API_KEY"].strip()
     body = {"query": query, "max_results": 10, "search_depth": "basic",
-            "include_answer": False, "include_raw_content": True}
+            "include_answer": False, "include_raw_content": True,
+            "exclude_domains": list(PROFILE_HOSTS)}
     body.update(opts)
     req = urllib.request.Request(TAVILY_URL, data=json.dumps(body).encode("utf-8"),
                                  headers={"Content-Type": "application/json",
@@ -769,6 +770,35 @@ def fill_articles(items, urls):
     return items
 
 
+# 개인 프로필·SNS·채용 사이트. 이름만 같은 일반인의 직장·학력이 글에 섞여 들어가므로 재료로 쓰지 않는다.
+PROFILE_HOSTS = ("linkedin.com", "facebook.com", "instagram.com", "threads.net", "threads.com", "x.com",
+                 "twitter.com", "tiktok.com", "youtube.com", "youtu.be", "pinterest.com", "rocketpunch.com",
+                 "jobkorea.co.kr", "saramin.co.kr", "wanted.co.kr", "rememberapp.co.kr", "github.com",
+                 "researchgate.net", "crunchbase.com", "zoominfo.com", "apollo.io", "rocketreach.co")
+GENERIC_WORDS = {"뉴스", "관련", "정리", "정리글", "소식", "이유", "최신", "내용", "근황", "이슈", "알려줘",
+                 "예정일", "이후", "대한", "대해"}
+
+
+def is_profile(url):
+    host = urllib.parse.urlparse(url).netloc.lower()
+    return any(host == d or host.endswith("." + d) for d in PROFILE_HOSTS)
+
+
+def on_topic(keyword, title, content, wide=False):
+    """기사가 정말 이 키워드를 다루는지. 맨 앞 낱말(보통 사람·회사·작품 이름)이 제목에 있거나
+    본문에 두 번 이상 나오고, 나머지 낱말도 60% 이상 나와야 한다."""
+    flat = lambda t: re.sub(r"[\s,·'\"‘’“”]+", "", t).lower()
+    toks = [flat(t) for t in re.split(r"[\s·/()\[\]…!?]+", keyword)]
+    toks = [t for t in toks if len(t) >= 2 and t not in GENERIC_WORDS] or [flat(keyword)]
+    head, text = flat(title), flat(title + " " + content)
+    hit = sum(1 for t in toks if t in text)
+    if wide:         # 직접 고른 주제는 문장처럼 길 수 있어 절반만 맞으면 된다
+        return hit * 2 >= len(toks)
+    if hit == len(toks) and len(toks) >= 2:
+        return True
+    return (toks[0] in head or text.count(toks[0]) >= 2) and hit * 10 >= len(toks) * 6
+
+
 def research_tavily(keyword, now, wide=False):
     """Tavily 검색(무료 월 1,000회)으로 최근 기사 원문을 모은다.
     wide 는 직접 고른 주제용: 제도·세금 정보는 최근 며칠 뉴스에 없을 수 있어 한 달치를 본다."""
@@ -789,7 +819,7 @@ def research_tavily(keyword, now, wide=False):
         for r in results:
             url = r.get("url") or ""
             content = re.sub(r"\s+", " ", (r.get("raw_content") or r.get("content") or "")).strip()
-            if not content or url in seen:
+            if not content or url in seen or is_profile(url):
                 continue
             seen.add(url)
             SOURCE_TITLES[url] = (r.get("title") or "").strip()
@@ -806,8 +836,11 @@ def research_tavily(keyword, now, wide=False):
             print("   재료가 적어 한 번 더 검색: 기사 %d건" % len(items))
         except Exception as e:
             print("   추가 검색 실패: %s" % type(e).__name__)
-    if len(items) < 2:
-        return "NO_INFO", []
+    good = [i for i, it in enumerate(items) if on_topic(keyword, it[1], it[2], wide)]
+    print("   키워드를 다룬 기사: %d건 중 %d건" % (len(items), len(good)))
+    items, urls = [items[i] for i in good], [urls[i] for i in good]
+    if len({urllib.parse.urlparse(u).netloc for u in urls}) < 2:
+        return "NO_INFO", []       # 서로 다른 곳 두 군데 이상에서 다룬 것만 쓴다
     # 내용이 많은 기사부터(재료가 되는 것은 앞에, 사진 기사·단신은 뒤에)
     order = sorted(range(len(items)), key=lambda i: -len(items[i][2]))[:10]
     items, urls = [items[i] for i in order], [urls[i] for i in order]
@@ -966,6 +999,10 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "    value 는 25자 이내로 짧게. 정리할 숫자·일정이 2개 미만이면 빈 배열.\n"
         "17. check_points: 읽는 사람이 앞으로 챙기거나 지켜볼 것 2~4개(각 60자 이내, 명사형이나 '~하기').\n"
         "    메모에 있는 일정·신청·확인 사항만 쓴다. 쓸 것이 없으면 빈 배열.\n"
+        "18. 메모의 기사들이 키워드의 인물·사건을 실제로 다루지 않으면 억지로 엮지 말고 skip 을 true 로 한다.\n"
+        "    이름만 같은 다른 사람(동명이인) 이야기는 절대 쓰지 않는다. 일반인의 직장·학력·경력·SNS 도 쓰지 않는다.\n"
+        "    '루머', '사실무근', '사실이 아니다' 는 기사가 그렇게 보도한 경우에만 쓴다.\n"
+        "    키워드와 상관없는 다른 사건·인물로 분량을 채우지 않는다.\n"
         % {"now": now.strftime("%Y년 %m월 %d일 %H시"), "kw": keyword, "rank": rank, "facts": facts,
            "kwline": ("실시간 검색어 키워드: %s (현재 %s위)" % (keyword, rank)) if rank else
                      ("주제: %s (블로그 주인이 고른 주제. 지금 알아야 할 내용을 한눈에 정리하는 글로.\n"
@@ -1429,6 +1466,7 @@ def source_rows(sources, keyword, limit=3):
     out, seen = [], set()
     for u in sources:
         name, title = outlet_names([u]), SOURCE_TITLES.get(u, "")
+        title = re.sub(r"\s+[<|]\s.*$", "", title)
         title = re.sub(r"\s*[|<\-–]\s*[^|<\-–]{1,15}$", "", title).strip()
         if name and len(title) >= 8 and title not in seen and any(t in title for t in toks):
             seen.add(title)
@@ -1475,7 +1513,10 @@ def build_html(post, keyword, rank, now, photo, related, sources=(), photo2=None
             block.append('<p data-ke-size="size16" style="margin:0 0 10px;font-size:17px;color:%s;"><b>%s</b></p>'
                          % (INK, html.escape(h)))
         block += [para(x) for x in ps]
-    secs.append(("sec-bg", post["background_heading"].strip(), block))
+    if post["background"]:
+        secs.append(("sec-bg", post["background_heading"].strip(), block))
+    else:
+        secs[-1][2].extend(block)       # 배경이 비면 사진만 본문 끝에
     if checks:
         secs.append(("sec-check", "앞으로 확인할 점", [
             '<ul style="margin:0 0 20px;padding:0;" data-ke-list-type="disc">%s</ul>' % "".join(
@@ -1533,6 +1574,27 @@ def render_preview(html_body, title, images, path):
 ASK_ENDINGS = ("알려줘", "알려 줘", "해줘", "해 줘", "뭐야", "뭔가요", "인가요", "는지", "?")
 
 
+NAMESAKE_RE = re.compile(r"동명이인|동명의 다른|이름이 같은|같은 이름을 가진|동일한 이름|링크드인|LinkedIn", re.I)
+
+
+def drop_namesakes(post):
+    """지시를 어기고 동명이인·개인 프로필 이야기를 쓴 문단은 통째로 뺀다."""
+    n = 0
+    for key in ("body", "background", "summary", "check_points", "tags"):
+        keep = [x for x in post.get(key) or [] if not NAMESAKE_RE.search(x)]
+        n += len(post.get(key) or []) - len(keep)
+        post[key] = keep
+    for key in ("faq", "key_facts"):
+        keep = [f for f in post.get(key) or [] if not NAMESAKE_RE.search(" ".join(map(str, f.values())))]
+        n += len(post.get(key) or []) - len(keep)
+        post[key] = keep
+    if NAMESAKE_RE.search(post.get("background_heading") or ""):
+        post["background_heading"] = "지금까지의 경과"
+    if n:
+        print("   동명이인·개인 정보 %d곳 삭제" % n)
+    return post
+
+
 def display_keyword(keyword, short):
     """시그널 검색어가 '…이유와 최신 소식 알려줘' 같은 질문 문장이면
     글 안에서는 짧은 검색어로 바꿔 쓴다(그대로 넣으면 문장이 어색해짐)."""
@@ -1560,7 +1622,11 @@ def generate(keyword, rank, state, now, stamp):
                      for h in recent_entries(state, now) if h.get("ok")][-40:]
     post = write_post(keyword, rank, facts, now, recent_titles)
     if post.get("skip"):
-        print("   Gemini 가 건너뜀")
+        print("   AI 가 건너뜀(자료가 키워드와 맞지 않음)")
+        return None
+    drop_namesakes(post)
+    if NAMESAKE_RE.search(post["title"] + (post.get("subtitle") or "")):
+        print("   제목이 동명이인 이야기 → 건너뜀")
         return None
     show_kw = display_keyword(keyword, post.get("short_keyword"))
     body_len = sum(len(x) for x in post["body"] + post["background"])
