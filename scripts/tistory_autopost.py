@@ -753,6 +753,10 @@ def _robots_ok(url):
     return _robots[base].can_fetch("*", url)
 
 
+# '(신문=홍길동 기자)', '[신문=홍길동 기자]' 처럼 기사 첫머리에 붙는 표시
+BYLINE_RE = re.compile(r"[(\[][^()\[\]]{2,25}=\s*[^()\[\]]{0,12}기자\s*[)\]]")
+
+
 def article_text(url):
     """기사 페이지에서 본문 문장만 뽑는다. 못 읽으면 빈 문자열."""
     try:
@@ -773,6 +777,10 @@ def article_text(url):
         if len(line) < 30 or not re.search(r"[다요죠까]\.", line) or line in seen \
                 or re.search(r"무단.{0,6}(전재|복제|배포)|저작권자|기사제보|구독하기|사전 동의|더 자주 볼 수|선호출처|취재 요청|제보하기|자동 요약된", line):
             continue
+        if BYLINE_RE.search(line[:60]) and sum(map(len, out)) >= 200:
+            break           # 본문 뒤에 새 기자 이름이 나오면 다른 기사가 시작된 것
+        if len(line) > 120 and not re.search(r"[.?!\"'”’」』)\]]$", line):
+            continue        # 문장 중간에서 잘린 긴 줄은 다른 기사의 미리보기
         seen.add(line)
         out.append(line)
     return "\n".join(out)[:4000]
@@ -1067,9 +1075,8 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "   (예: '## 월세 공제 받는 조건'). '주요 내용', '개요' 같은 막연한 말은 쓰지 않는다.\n"
         "   사람들이 검색창에 칠 만한 말(이유, 일정, 금액, 조건, 결과)로 짓되 본문이 실제로 답하는 것만 쓴다.\n"
         "7. background_heading: 배경 설명 소제목 (예: '○○의 이력과 영향력', '○○ 사태의 경과').\n"
-        "   background: 키워드의 배경·경과·의미를 설명하는 문단 4~6개.\n"
-        "   body 에서 이미 한 이야기를 이어 쓰지 말고, 그 일이 있기까지의 과정·인물·제도 등\n"
-        "   읽는 사람이 알면 좋은 배경을 쓴다. 소제목도 그 내용에 맞게 짓는다.\n"
+        "   background: body 에 쓰지 않은 배경만 쓴다(그 일이 있기까지의 과정, 인물, 제도, 비슷한 전례).\n"
+        "   문단 1~6개. 메모에 새로 쓸 배경이 없으면 빈 배열로 둔다. body 에 나온 사실을 말만 바꿔 다시 쓰지 않는다.\n"
         "8. 길이: 본문+배경 합쳐 보통 한글 2,000~3,500자. 쓸 사실이 많으면 5,000자까지 써도 된다.\n"
         "   분량을 채우려고 쓰지 않는다. 같은 말 반복, 관계없는 소식, 메모에 없는 추측('~했던 것으로\n"
         "   전해진다', '~할 것으로 기대된다', 인물의 성격·관계에 대한 짐작)이 들어가면 실패한 글이다.\n"
@@ -1080,9 +1087,9 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "    (예: 'parliament building', 'stock market chart', 'hail storm', 'soccer stadium').\n"
         "    image_query_en2: 본문 중간에 넣을 두 번째 사진 검색어. 첫 번째와 다른 장면(2~3단어).\n"
         "11. card_title: 대표 이미지에 크게 넣을 짧은 문구(한글 16자 이내).\n"
-        "12. short_keyword: 이 이슈를 사람들이 검색창에 칠 법한 짧은 검색어(2~12자, 명사형).\n"
-        "    위 키워드가 이미 짧은 검색어면 그대로 쓴다. 질문·요청 문장('~알려줘')이면\n"
-        "    핵심만 남긴다(예: '솔리다임 공장 철회').\n"
+        "12. short_keyword: 이 이슈를 모르는 사람이 네이버·구글 검색창에 가장 많이 칠 법한 말\n"
+        "    (낱말 1~3개, 2~12자, 명사형). 실시간 검색어가 길면 핵심만 남긴다\n"
+        "    (예: '관세청 웹 해킹 86만명 유출' → '관세청 해킹', '솔리다임 공장 철회 이유 알려줘' → '솔리다임 공장 철회').\n"
         "13. faq: 이 이슈를 검색하는 사람이 궁금해할 질문 3~4개와 답(q, a). 질문은 검색창에 치는\n"
         "    말투로('○○ 왜 ~했나?', '○○ 언제?'), 답은 메모의 사실로 2~3문장. 본문과 같은 문장 복붙 금지.\n"
         "14. 검색 노출: short_keyword 는 제목·lead·소제목 하나·본문에 자연스럽게 들어가면 충분하다.\n"
@@ -1253,7 +1260,9 @@ def review(post, body, facts, bad=(), short=False):
         "- 의혹·주장·전망을 확정된 사실처럼 쓴 것: 누가 말했는지 밝힌다. 메모에 없는 '임박', '확정', '최초' 는 뺀다.\n"
         "- 이름으로 굳은 날짜('12·3 비상계엄')에 다른 연도를 붙인 것, 지난해 일을 올해 일로 쓴 것.\n"
         "- 키워드와 관계없는 다른 인물·작품·사건 이야기, '한편' 으로 덧붙인 곁가지: 문단째 뺀다.\n"
-        "- 다른 문단·요약·FAQ 와 같은 말을 되풀이한 문장: 한 곳에만 남긴다.\n"
+        "- body 와 background 에서 같은 사실을 두 번 이상 말한 문장: 한 곳에만 남긴다. background 에 새로운\n"
+        "  내용이 없으면 빈 배열로 만든다. (요약·표·FAQ 는 본문과 겹쳐도 된다)\n"
+        "- lead 가 두 문장(90~150자)이 아닌 것: 둘째 문장에 이유·결과·읽는 사람이 할 일을 넣는다.\n"
         "- 정보 없는 문장(관심이 쏠린다, 귀추가 주목된다, 의미가 크다)과 과장된 꾸밈말, 번역투.\n"
         "- 숫자를 줄줄이 늘어놓은 문단: 중요한 것만 남기고 뜻을 풀어 준다.\n"
         "- 제목과 lead 가 본문과 다른 말을 하거나, lead 가 무슨 일인지 바로 답하지 않는 것.\n"
@@ -1271,7 +1280,7 @@ def review(post, body, facts, bad=(), short=False):
         new = parse_json(gem_text(gem_call(req, flash_models()[:12], timeout=240)))
         merged = dict(post, **{k: new[k] for k in REVIEW_FIELDS if new.get(k) is not None})
         n, n2 = size(post), size(merged)
-        if not (merged.get("title") and merged.get("body") and n2 >= max(900, n * 0.6)):
+        if not (merged.get("title") and merged.get("body") and n2 >= max(900, n * 0.5)):
             print("   검토 결과가 너무 짧아(%d자) 초안 사용" % n2)
         elif len(unsupported_numbers(merged, facts)) > len(bad):
             print("   검토하면서 기사에 없는 숫자가 늘어 초안 사용")
@@ -1764,6 +1773,8 @@ def display_keyword(keyword, short):
     asky = kw.endswith(ASK_ENDINGS) or len(kw) > 20 or re.search(r"[!?,~\"“”‘’]", kw)
     if asky and 2 <= len(short) <= 20:
         return short
+    if len(kw.split()) >= 4 and 3 <= len(short) < len(kw) and all(norm_kw(w) in norm_kw(kw) for w in short.split()):
+        return short        # 낱말이 넷 이상인 긴 검색어는 사람들이 실제로 칠 짧은 말로
     if asky:
         kw = re.sub(r"\s*(에 대해|에 대한|관련)?\s*(최신\s*)?(소식|이유|내용|정리)?\s*(와|과|및)?\s*"
                     r"(최신\s*)?(소식|이유|내용)?\s*(" + "|".join(map(re.escape, ASK_ENDINGS)) + r")$",
@@ -1803,7 +1814,7 @@ def generate(keyword, rank, state, now, stamp):
     photo = fetch_pixabay(post.get("image_query_en", ""), state,
                           os.path.join(OUT_DIR, "%s_photo.jpg" % stamp))
     photo2 = None
-    if len([x for x in post["body"] if not x.startswith("#")]) >= 4:
+    if len([x for x in post["body"] if not x.startswith("#")]) >= 4 and body_len >= 1800:
         q2 = (post.get("image_query_en2") or "").strip() or post.get("image_query_en", "")
         photo2 = fetch_pixabay(q2, state, os.path.join(OUT_DIR, "%s_photo2.jpg" % stamp))
     tags = [t.strip().lstrip("#") for t in post.get("tags") or [] if t.strip()][:10]
@@ -1816,7 +1827,7 @@ def generate(keyword, rank, state, now, stamp):
         "html": body_html, "tags": tags,
         "images": {"IMG_CARD": card, "IMG_PHOTO": photo["path"] if photo else None,
                    "IMG_PHOTO2": photo2["path"] if photo2 else None},
-        "alts": {"IMG_CARD": "%s %s" % (show_kw, (post.get("card_title") or "").strip()),
+        "alts": {"IMG_CARD": post["title"].strip(),
                  "IMG_PHOTO": "%s 글의 이해를 돕는 사진" % show_kw,
                  "IMG_PHOTO2": "%s 글의 이해를 돕는 자료 사진" % show_kw},
         "chars": body_len,
