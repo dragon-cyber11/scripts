@@ -466,11 +466,27 @@ def make_category(page, blog, name):
     try:
         step = "추가"
         page.evaluate("() => document.querySelectorAll('input').forEach(e => e.dataset.old = '1')")
-        press(r"^\s*카테고리\s*추가\s*$", "카테고리 추가")
         # 화면 아래 설정에도 글자 칸이 있어서, 새로 생긴 칸만 고른다
         box = page.locator("input:not([data-old]):not([type=button]):not([type=checkbox])"
                            ":not([type=radio]):not([type=hidden]):visible")
-        if not box.count():
+        add = page.locator(".lab_add input[type=button]").last
+        ways = [("단추", lambda: add.click(timeout=5000)),
+                ("단추 강제", lambda: add.click(timeout=5000, force=True)),
+                ("코드로", lambda: add.evaluate("e => e.click()")),
+                ("엔터", lambda: add.press("Enter", timeout=5000)),
+                ("글자", lambda: press(r"^\s*카테고리\s*추가\s*$", "카테고리 추가"))]
+        for how, go in ways:
+            try:
+                go()
+            except Exception as e:
+                print("  추가(%s): %s" % (how, str(e).split("\n")[0][:80]))
+            time.sleep(2)
+            print("  추가(%s) → 새 칸 %d개" % (how, box.count()))
+            if box.count():
+                break
+        else:
+            print("  " + page.locator(".lab_add").last.evaluate(
+                "e => e.parentElement.outerHTML.replace(/>[^<]+</g, '>…<').slice(0, 900)"))
             raise RuntimeError("이름 칸이 안 나옴")
         step = "이름"
         box.first.click(timeout=8000)
