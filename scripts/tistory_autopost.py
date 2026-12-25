@@ -691,6 +691,7 @@ def research(keyword, now, wide=False):
     return research_naver(keyword, now)
 
 
+SOURCE_TITLES = {}      # 기사 주소 → 제목
 TAVILY_URL = "https://api.tavily.com/search"
 
 
@@ -791,6 +792,7 @@ def research_tavily(keyword, now, wide=False):
             if not content or url in seen:
                 continue
             seen.add(url)
+            SOURCE_TITLES[url] = (r.get("title") or "").strip()
             new.append((r.get("published_date") or "", (r.get("title") or "").strip(), content[:4000]))
             nurls.append(url)
         items.extend(fill_articles(new, nurls))
@@ -877,6 +879,7 @@ WRITE_SCHEMA = {
         "image_query_en2": {"type": "STRING"},
         "key_facts": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
             "label": {"type": "STRING"}, "value": {"type": "STRING"}}, "required": ["label", "value"]}},
+        "check_points": {"type": "ARRAY", "items": {"type": "STRING"}},
         "card_title": {"type": "STRING"},
         "short_keyword": {"type": "STRING"},
         "summary": {"type": "ARRAY", "items": {"type": "STRING"}},
@@ -885,7 +888,8 @@ WRITE_SCHEMA = {
     },
     "required": ["skip", "title", "subtitle", "body", "background_heading",
                  "background", "tags", "image_query_en", "card_title",
-                 "short_keyword", "summary", "faq", "key_facts", "image_query_en2"],
+                 "short_keyword", "summary", "faq", "key_facts", "image_query_en2",
+                 "check_points"],
 }
 
 
@@ -905,7 +909,7 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "   위 '이미 쓴 글' 중 하나와 사실상 같은 사건·이슈를 다룰 때(표현만 다른 경우 포함, skip_reason='중복'),\n"
         "   키워드가 왜 화제인지 메모로 알 수 없거나 사실이 너무 적을 때, 범죄·사고 피해자나 미성년자 개인을 다룰 때,\n"
         "   자살·성범죄 등 피해자 보호가 필요한 사건이 중심일 때, 확인 안 된 의혹만 있을 때.\n"
-        "3. 문체: 본문과 배경 설명은 뉴스 요약체(~했다, ~밝혔다, ~것으로 보인다).\n"
+        "3. 문체: 글 전체를 존댓말(~했습니다, ~입니다)로 통일한다. '~했다' 체와 섞지 않는다.\n"
         "   중립적으로 쓰고, 특정 인물·정당을 비난하거나 편들지 않는다.\n"
         "   사람이 쓴 것처럼 자연스럽게 읽혀야 한다:\n"
         "   - 문단과 문단이 흐름대로 이어지게 쓴다(무슨 일 → 왜 → 반응 → 앞으로).\n"
@@ -930,6 +934,9 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "   첫 문단 첫 문장에 short_keyword 를 넣고 '무슨 일인지'를 한 문장으로 답한다\n"
         "   (검색 결과 미리보기에 이 문장이 나온다).\n"
         "   중요한 이름이나 숫자는 **굵게** 표시할 수 있다(문단당 최대 2곳).\n"
+        "   소제목: 문단 2~3개마다 body 배열에 '## 소제목' 만 담은 항목을 따로 넣는다. body 의 첫 항목도\n"
+        "   소제목이어야 하고, 모두 2~3개. 8~20자로 그 부분의 내용을 구체적으로 알려 준다\n"
+        "   (예: '## 월세 공제 받는 조건'). '주요 내용', '개요' 같은 막연한 말은 쓰지 않는다.\n"
         "7. background_heading: 배경 설명 소제목 (예: '○○의 이력과 영향력', '○○ 사태의 경과').\n"
         "   background: 키워드의 배경·경과·의미를 설명하는 문단 4~6개.\n"
         "   body 에서 이미 한 이야기를 이어 쓰지 말고, 그 일이 있기까지의 과정·인물·제도 등\n"
@@ -957,6 +964,8 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "16. key_facts: 핵심 숫자·일정을 표로 정리할 3~6줄(label, value). 예: {'label':'할인율','value':'10%%'},\n"
         "    {'label':'시행일','value':'2026년 12월 15일'}. 메모에 있는 숫자·날짜·금액·장소만 쓰고,\n"
         "    value 는 25자 이내로 짧게. 정리할 숫자·일정이 2개 미만이면 빈 배열.\n"
+        "17. check_points: 읽는 사람이 앞으로 챙기거나 지켜볼 것 2~4개(각 60자 이내, 명사형이나 '~하기').\n"
+        "    메모에 있는 일정·신청·확인 사항만 쓴다. 쓸 것이 없으면 빈 배열.\n"
         % {"now": now.strftime("%Y년 %m월 %d일 %H시"), "kw": keyword, "rank": rank, "facts": facts,
            "kwline": ("실시간 검색어 키워드: %s (현재 %s위)" % (keyword, rank)) if rank else
                      ("주제: %s (블로그 주인이 고른 주제. 지금 알아야 할 내용을 한눈에 정리하는 글로.\n"
@@ -1069,6 +1078,7 @@ def unsupported_numbers(post, facts):
     parts += (post.get("summary") or []) + (post.get("body") or []) + (post.get("background") or [])
     parts += [f.get("value") or "" for f in post.get("key_facts") or []]
     parts += [f.get("a") or "" for f in post.get("faq") or []]
+    parts += post.get("check_points") or []
     out = []
     for tok, v, nxt in _numbers("\n".join(parts)):
         if v <= 10 or nxt in ("월", "일", "시", "분") or v in have or tok in out:
@@ -1167,7 +1177,7 @@ def wrap_text(draw, text, font, max_w):
     return lines
 
 
-def make_card(path, keyword, card_title, now, rank):
+def make_card(path, keyword, card_title, now, rank, facts=()):
     """1200x630 대표 이미지. 직접 그리므로 저작권 문제 없음."""
     from PIL import Image, ImageDraw, ImageFont
     W, H = 1200, 630
@@ -1196,13 +1206,28 @@ def make_card(path, keyword, card_title, now, rank):
     for size in (96, 84, 72, 62, 54):
         f_big = ImageFont.truetype(fp, size, index=1 if ttc else 0)
         lines = wrap_text(d, text, f_big, W - 160)
-        if len(lines) <= 3:
+        if len(lines) <= 3 and int(size * 1.25) * len(lines) <= 320:
             break
     lh = int(size * 1.25)
-    y = (H - lh * len(lines)) // 2 + 10
+    chips = [f for f in facts if len((f.get("label") or "") + (f.get("value") or "")) <= 24][:2]
+    if len(lines) > 2:
+        chips = []
+    y = (H - lh * len(lines)) // 2 + (0 if not chips else -46)
     for ln in lines:
         d.text((80, y), ln, font=f_big, fill=(255, 255, 255))
         y += lh
+
+    # 핵심 숫자 한두 개
+    x, y = 80, y + 32
+    for f in chips:
+        lab, val = f["label"].strip() + "  ", f["value"].strip()
+        w = d.textlength(lab, font=f_small) + d.textlength(val, font=f_kw) + 48
+        if x + w > W - 80:
+            break
+        d.rounded_rectangle((x, y, x + w, y + 70), radius=16, fill=(255, 255, 255))
+        d.text((x + 24, y + 12), lab, font=f_small, fill=(90, 96, 110))
+        d.text((x + 24 + d.textlength(lab, font=f_small), y + 6), val, font=f_kw, fill=top)
+        x += w + 18
 
     # 아래쪽 키워드·날짜
     d.line((80, H - 120, W - 80, H - 120), fill=(255, 255, 255), width=2)
@@ -1253,36 +1278,56 @@ def fetch_pixabay(query, state, path):
 
 # ───────────────────────── HTML 조립 ─────────────────────────
 
+# 글 모양. 편집기가 <style> 을 지우므로 태그마다 직접 적는다.
+ACCENT, INK, TEXT, GRAY = "#0b7a75", "#131722", "#2a2e39", "#6a6d78"
+KEEP = "word-break:keep-all;overflow-wrap:break-word;"     # 단어 중간에서 줄이 바뀌지 않게
+
+
+def inline(text):
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(text.strip()))
+
+
 def para(text):
-    t = html.escape(text.strip())
-    t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
-    return '<p data-ke-size="size16">%s</p>' % t
+    # 아래 여백 26px 이 문단 사이 빈 줄 역할을 한다
+    return ('<p data-ke-size="size16" style="margin:0 0 26px;font-size:16px;line-height:1.85;'
+            'color:%s;%s">%s</p>' % (TEXT, KEEP, inline(text)))
 
 
-# 문단 사이 빈 줄(티스토리 편집기에서 엔터 한 번 더 친 것과 같음)
-BLANK = '<p data-ke-size="size16">&nbsp;</p>'
+def heading(text, anchor):
+    return ('<h3 id="%s" data-ke-size="size23" style="margin:46px 0 16px;padding:1px 0 1px 12px;'
+            'border:0;border-left:5px solid %s;font-size:21px;line-height:1.45;color:%s;%s"><b>%s</b></h3>'
+            % (anchor, ACCENT, INK, KEEP, html.escape(text.strip())))
 
 
-def spaced(paras):
-    """문단마다 뒤에 빈 줄을 넣어 읽기 편하게."""
+def split_sections(items):
+    """['## 소제목', '문단', …] → [(소제목 또는 '', [문단…])]"""
     out = []
-    for x in paras:
-        if x.strip():
-            out += [para(x), BLANK]
-    return out
+    for x in items:
+        x = x.strip()
+        m = re.match(r"#{1,4}\s*(.+)$", x.split("\n", 1)[0])
+        if m:
+            out.append((m.group(1).strip(" *#"), []))
+            x = x.split("\n", 1)[1].strip() if "\n" in x else ""
+        if x:
+            if not out:
+                out.append(("", []))
+            out[-1][1].append(x)
+    return [(h, ps) for h, ps in out if ps]
 
 
-def related_posts(keyword, tags, state):
-    """같은 블로그의 예전 글 중 관련 있는 것(기존 글의 '이슈 관련 참고 뉴스글' 자리)."""
+def related_posts(keyword, tags, state, limit=4):
+    """같은 블로그의 예전 글. 태그가 겹치는 글 먼저, 모자라면 최근 글로 채운다."""
     words = {norm_kw(w) for w in [keyword] + list(tags) if len(norm_kw(w)) >= 2}
-    out = []
-    for h in reversed(state["history"]):
-        if not h.get("ok") or not h.get("url") or h.get("visibility") != "public":
-            continue
-        hw = {norm_kw(w) for w in [h.get("keyword", "")] + (h.get("tags") or [])}
-        if words & hw:
+    pub = [h for h in reversed(state["history"])
+           if h.get("ok") and h.get("url") and h.get("title") and h.get("visibility") == "public"]
+    same = [h for h in pub if words & {norm_kw(w) for w in
+                                       [h.get("keyword", "")] + (h.get("tags") or [])}]
+    out, seen = [], set()
+    for h in same + pub:
+        if h["url"] not in seen:
+            seen.add(h["url"])
             out.append(h)
-        if len(out) >= 4:
+        if len(out) >= limit:
             break
     return out
 
@@ -1318,93 +1363,152 @@ def outlet_names(urls):
     return out[:6]
 
 
-def photo_block(keyword, photo, token, heading=None):
-    out = []
-    if heading:
-        out.append('<h3 data-ke-size="size23">%s</h3>' % html.escape(heading))
-    out.append("{{%s}}" % token)
-    out.append('<p data-ke-size="size14" style="color:#888">사진: Pixabay'
-               '%s (설명을 돕기 위한 이미지이며 기사 속 장면과는 관계없습니다)</p>'
-               % ((" · " + html.escape(photo["user"])) if photo.get("user") else ""))
+def photo_block(photo, token):
+    return ["{{%s}}" % token,
+            '<p data-ke-size="size14" style="margin:0 0 26px;color:#888;font-size:13px;">사진: Pixabay'
+            '%s (이해를 돕기 위한 이미지)</p>'
+            % ((" · " + html.escape(photo["user"])) if photo.get("user") else "")]
+
+
+def summary_box(items):
+    rows = "".join('<div style="margin-top:7px;padding-left:22px;text-indent:-22px;">✔&nbsp; %s</div>'
+                   % inline(x) for x in items)
+    return ('<div style="margin:18px 0;padding:16px 18px;background:#e9f5f4;border-radius:12px;'
+            'font-size:16px;line-height:1.65;color:%s;%s"><b style="color:%s;">핵심 요약</b>%s</div>'
+            % (INK, KEEP, ACCENT, rows))
+
+
+def toc_box(toc):
+    links = "".join(
+        '<a href="#%s" style="display:block;padding:4px 0;font-size:15px;line-height:1.6;color:%s;'
+        'text-decoration:none;"><span style="color:%s;">%d.</span> %s</a>'
+        % (a, TEXT, ACCENT, i, html.escape(t)) for i, (a, t) in enumerate(toc, 1))
+    return ('<div style="margin:18px 0 8px;padding:14px 18px;border:1px solid #e0e3eb;'
+            'border-radius:12px;%s"><div style="margin-bottom:6px;font-size:15px;color:%s;">'
+            '<b>목차</b></div>%s</div>' % (KEEP, INK, links))
+
+
+def facts_block(facts):
+    """값이 짧으면 숫자 카드, 길면 표."""
+    if all(len(f["value"].strip()) <= 14 and len(f["label"].strip()) <= 16 for f in facts):
+        cards = "".join(
+            '<div style="flex:1 1 44%%;min-width:130px;box-sizing:border-box;padding:12px 14px;'
+            'background:#f8f9fd;border:1px solid #e0e3eb;border-radius:10px;">'
+            '<div style="font-size:13px;line-height:1.5;color:%s;">%s</div>'
+            '<div style="margin-top:3px;font-size:18px;line-height:1.4;color:%s;"><b>%s</b></div></div>'
+            % (GRAY, html.escape(f["label"].strip()), ACCENT, html.escape(f["value"].strip()))
+            for f in facts)
+        return ('<div style="display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px;%s">%s</div>'
+                % (KEEP, cards))
+    td = "padding:11px 8px;border:0;border-bottom:1px solid #e0e3eb;font-size:15px;line-height:1.55;"
+    rows = "".join('<tr><td style="%swidth:36%%;color:%s;">%s</td><td style="%scolor:%s;"><b>%s</b></td></tr>'
+                   % (td, GRAY, html.escape(f["label"].strip()), td, INK, html.escape(f["value"].strip()))
+                   for f in facts)
+    return ('<table style="border-collapse:collapse;width:100%%;margin:0 0 20px;border:0;'
+            'border-top:2px solid %s;%s" data-ke-align="alignLeft"><tbody>%s</tbody></table>'
+            % (ACCENT, KEEP, rows))
+
+
+def link_list(rows):
+    """rows: [(주소, 제목, 덧붙임)]"""
+    out = "".join(
+        '<a href="%s" style="display:block;padding:12px 4px;border-bottom:1px solid #e0e3eb;'
+        'font-size:15px;line-height:1.55;color:%s;text-decoration:none;"%s>'
+        '<span style="color:%s;">›</span>&nbsp; %s%s</a>'
+        % (html.escape(u), TEXT, ' target="_blank" rel="noopener"' if extra else "", ACCENT,
+           html.escape(t),
+           ' <span style="font-size:13px;color:%s;">· %s</span>' % (GRAY, html.escape(extra))
+           if extra else "") for u, t, extra in rows)
+    return '<div style="margin:0 0 20px;border-top:1px solid #e0e3eb;%s">%s</div>' % (KEEP, out)
+
+
+def source_rows(sources, keyword, limit=3):
+    """참고 기사: 언론사를 아는 것 중 제목이 키워드와 관련 있는 것만."""
+    toks = [t for t in re.split(r"[\s·,()]+", keyword) if len(t) >= 2 and not t.isdigit()]
+    out, seen = [], set()
+    for u in sources:
+        name, title = outlet_names([u]), SOURCE_TITLES.get(u, "")
+        title = re.sub(r"\s*[|<\-–]\s*[^|<\-–]{1,15}$", "", title).strip()
+        if name and len(title) >= 8 and title not in seen and any(t in title for t in toks):
+            seen.add(title)
+            out.append((u, title[:60], name[0]))
+        if len(out) >= limit:
+            break
     return out
 
 
 def build_html(post, keyword, rank, now, photo, related, sources=(), photo2=None):
     """{{IMG_CARD}} / {{IMG_PHOTO}} 자리는 업로드 때 티스토리 이미지로 바뀐다."""
-    p = []
-    p.append("{{IMG_CARD}}")
-    p.append('<blockquote data-ke-style="style2">%s</blockquote>'
-             % html.escape(post["subtitle"]))
     summ = [x.strip() for x in (post.get("summary") or []) if x.strip()][:4]
     facts = [f for f in (post.get("key_facts") or [])
              if (f.get("label") or "").strip() and (f.get("value") or "").strip()][:6]
     if len(facts) < 2:
         facts = []
-    faq = [f for f in (post.get("faq") or []) if (f.get("q") or "").strip() and (f.get("a") or "").strip()]
-    toc = []
+    faq = [f for f in (post.get("faq") or [])
+           if (f.get("q") or "").strip() and (f.get("a") or "").strip()][:4]
+    checks = [x.strip() for x in (post.get("check_points") or []) if x.strip()][:4]
+    news = source_rows(sources, keyword)
+
+    # (이름, 목차 제목, 내용) 순서대로
+    secs = []
     if facts:
-        toc.append(("sec-facts", "한눈에 보는 핵심 정리"))
-    toc.append(("sec-main", "%s 주요 내용" % keyword))
-    toc.append(("sec-bg", post["background_heading"].strip()))
+        secs.append(("sec-facts", "한눈에 보는 핵심 정리", [facts_block(facts)]))
+    body = split_sections(post["body"]) or [("", list(post["body"]))]
+    n_para = sum(len(ps) for _, ps in body)
+    if photo2 and n_para < 4:
+        photo, photo2 = photo or photo2, None
+    done = 0
+    for i, (h, ps) in enumerate(body):
+        block = []
+        for x in ps:
+            block.append(para(x))
+            done += 1
+            if photo2 and done == n_para // 2:
+                block += photo_block(photo2, "IMG_PHOTO2")
+        secs.append(("sec-main" if i == 0 else "sec-main%d" % (i + 1),
+                     h or "%s 주요 내용" % keyword, block))
+    block = [photo_block(photo, "IMG_PHOTO")] if photo else []
+    block = [y for x in block for y in x]
+    for h, ps in split_sections(post["background"]):
+        if h:
+            block.append('<p data-ke-size="size16" style="margin:0 0 10px;font-size:17px;color:%s;"><b>%s</b></p>'
+                         % (INK, html.escape(h)))
+        block += [para(x) for x in ps]
+    secs.append(("sec-bg", post["background_heading"].strip(), block))
+    if checks:
+        secs.append(("sec-check", "앞으로 확인할 점", [
+            '<ul style="margin:0 0 20px;padding:0;" data-ke-list-type="disc">%s</ul>' % "".join(
+                '<li style="margin:0 0 8px 20px;font-size:16px;line-height:1.75;color:%s;%s">%s</li>'
+                % (TEXT, KEEP, inline(x)) for x in checks)]))
     if faq:
-        toc.append(("sec-faq", "%s 자주 묻는 질문" % keyword))
-    if summ:
-        p.append('<p data-ke-size="size16"><b>핵심 요약</b></p>')
-        p.append('<ul style="list-style-type: disc;" data-ke-list-type="disc">%s</ul>'
-                 % "".join("<li>%s</li>" % html.escape(x) for x in summ))
-        p.append(BLANK)
-    if len(toc) >= 3:
-        p.append('<p data-ke-size="size16"><b>목차</b></p>')
-        p.append('<ol style="list-style-type: decimal;" data-ke-list-type="decimal">%s</ol>'
-                 % "".join('<li><a href="#%s">%s</a></li>' % (a, html.escape(t)) for a, t in toc))
-        p.append(BLANK)
-    if facts:
-        p.append('<h3 id="sec-facts" data-ke-size="size23">한눈에 보는 핵심 정리</h3>')
-        rows = "".join(
-            '<tr><td style="width: 30%%; background-color: #f6f7f9;"><b>%s</b></td><td>%s</td></tr>'
-            % (html.escape(f["label"].strip()), html.escape(f["value"].strip())) for f in facts)
-        p.append('<table style="border-collapse: collapse; width: 100%%;" border="1" '
-                 'data-ke-align="alignLeft"><tbody>%s</tbody></table>' % rows)
-        p.append(BLANK)
-    p.append('<h3 id="sec-main" data-ke-size="size23">%s 주요 내용</h3>' % html.escape(keyword))
-    body = spaced(post["body"])
-    if photo2 and len(post["body"]) >= 4:
-        # 본문 절반쯤(문단 경계)에 두 번째 사진. spaced() 는 문단·빈 줄이 번갈아 나온다.
-        cut = (len(post["body"]) // 2) * 2
-        body = body[:cut] + photo_block(keyword, photo2, "IMG_PHOTO2") + [BLANK] + body[cut:]
-    elif photo2 and not photo:
-        photo, photo2 = photo2, None
-    p += body
+        secs.append(("sec-faq", "%s 자주 묻는 질문" % keyword, [
+            '<div style="margin:0 0 10px;padding:14px 16px;background:#f8f9fd;border-radius:10px;%s">'
+            '<div style="font-size:16px;line-height:1.6;color:%s;"><b><span style="color:%s;">Q.</span> %s</b></div>'
+            '<div style="margin-top:6px;font-size:15px;line-height:1.75;color:%s;">%s</div></div>'
+            % (KEEP, INK, ACCENT, html.escape(re.sub(r"^Q[.:]\s*", "", f["q"].strip())), TEXT,
+               inline(re.sub(r"^A[.:]\s*", "", f["a"].strip()))) for f in faq]))
+    if news:
+        secs.append(("sec-news", "참고한 기사", [link_list(news)]))
     if related:
-        p.append('<p data-ke-size="size16"><b>이슈 관련 참고 글</b></p>')
-        for h in related:
-            p.append('<p data-ke-size="size16"><a href="%s">%s</a></p>'
-                     % (html.escape(h["url"]), html.escape(h.get("title", h["url"]))))
-    p.append('<blockquote id="sec-bg" data-ke-style="style2">%s</blockquote>'
-             % html.escape(post["background_heading"]))
-    p += spaced(post["background"])
-    if faq:
-        p.append('<h3 id="sec-faq" data-ke-size="size23">%s 자주 묻는 질문</h3>' % html.escape(keyword))
-        for f in faq[:4]:
-            p.append('<p data-ke-size="size16"><b>Q. %s</b></p>' % html.escape(f["q"].strip()))
-            p.append(para("A. " + f["a"]))
-            p.append(BLANK)
-    names = outlet_names(sources)
-    if names:
-        p.append('<p data-ke-size="size14" style="color:#888">참고한 보도: %s</p>'
-                 % html.escape(", ".join(names)))
-        p.append(BLANK)
-    if photo:
-        p += photo_block(keyword, photo, "IMG_PHOTO", "실시간 이슈 :: %s" % keyword)
-    if rank:
-        p.append('<p data-ke-size="size16">오늘의 실시간 이슈 키워드 <b>%s</b>에 대한 설명이었습니다. '
-                 '(%s 기준)</p>' % (html.escape(keyword), now.strftime("%Y-%m-%d %H시")))
+        secs.append(("sec-more", "함께 보면 좋은 글",
+                     [link_list([(h["url"], h["title"], "") for h in related])]))
+
+    p = ["{{IMG_CARD}}"]
+    if summ:
+        p.append(summary_box(summ))
     else:
-        p.append('<p data-ke-size="size16">지금까지 <b>%s</b> 관련 내용을 정리해 보았습니다. '
-                 '(%s 기준)</p>' % (html.escape(keyword), now.strftime("%Y-%m-%d")))
-    p.append('<p data-ke-size="size16">%s구독하시면 매일 실시간 이슈를 빠르게 받아보실 수 '
-             '있습니다. 감사합니다 :)</p>'
-             % ((html.escape(BLOG_TITLE) + " 블로그를 ") if BLOG_TITLE else ""))
+        p.append(para(post["subtitle"]))
+    p.append(toc_box([(a, t) for a, t, _ in secs]))
+    for a, t, block in secs:
+        p.append(heading(t, a))
+        p += block
+    lead = ("오늘의 실시간 이슈 <b>%s</b>에 대한 설명이었습니다." if rank
+            else "지금까지 <b>%s</b> 내용을 정리했습니다.") % html.escape(keyword)
+    p.append('<p data-ke-size="size14" style="margin:40px 0 0;padding-top:14px;border-top:1px solid #e0e3eb;'
+             'text-align:center;font-size:14px;line-height:1.7;color:%s;">%s (%s 기준)<br>'
+             '%s구독하시면 새 글을 바로 받아보실 수 있습니다.</p>'
+             % (GRAY, lead, now.strftime("%Y-%m-%d %H시" if rank else "%Y-%m-%d"),
+                (html.escape(BLOG_TITLE) + " 블로그를 ") if BLOG_TITLE else ""))
     return "\n".join(p)
 
 
@@ -1465,11 +1569,12 @@ def generate(keyword, rank, state, now, stamp):
 
     os.makedirs(OUT_DIR, exist_ok=True)
     card = make_card(os.path.join(OUT_DIR, "%s_card.png" % stamp),
-                     show_kw, post.get("card_title"), now, rank)
+                     show_kw, post.get("card_title"), now, rank,
+                     post.get("key_facts") or [])
     photo = fetch_pixabay(post.get("image_query_en", ""), state,
                           os.path.join(OUT_DIR, "%s_photo.jpg" % stamp))
     photo2 = None
-    if len(post["body"]) >= 4:
+    if len([x for x in post["body"] if not x.startswith("#")]) >= 4:
         q2 = (post.get("image_query_en2") or "").strip() or post.get("image_query_en", "")
         photo2 = fetch_pixabay(q2, state, os.path.join(OUT_DIR, "%s_photo2.jpg" % stamp))
     tags = [t.strip().lstrip("#") for t in post.get("tags") or [] if t.strip()][:10]

@@ -369,7 +369,7 @@ def _plain(t):
 
 def _probe_text(html_body):
     """본문이 들어갔는지 확인할 문장 조각: 첫 본문 문단의 앞부분."""
-    for m in re.finditer(r'<p data-ke-size="size16">(.*?)</p>', html_body, re.S):
+    for m in re.finditer(r'<p data-ke-size="size16"[^>]*>(.*?)</p>', html_body, re.S):
         t = _plain(m.group(1))
         if len(t) >= 12:
             return t[:12]
