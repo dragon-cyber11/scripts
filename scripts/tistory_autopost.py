@@ -1061,6 +1061,8 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "    이름만 같은 다른 사람(동명이인) 이야기는 절대 쓰지 않는다. 일반인의 직장·학력·경력·SNS 도 쓰지 않는다.\n"
         "    '루머', '사실무근', '사실이 아니다' 는 기사가 그렇게 보도한 경우에만 쓴다.\n"
         "    키워드와 상관없는 다른 사건·인물로 분량을 채우지 않는다.\n"
+        "19. 메모에 연도가 없는 지난 일에 올해 연도를 붙이지 않는다. '12·3 비상계엄' 처럼 이름으로 굳은 날짜는\n"
+        "    그대로 쓴다(2024년 일이다). '임박', '곧', '조만간' 은 메모에 그렇게 나온 경우에만 쓴다.\n"
         % {"now": now.strftime("%Y년 %m월 %d일 %H시"), "kw": keyword, "rank": rank, "facts": facts,
            "kwline": ("실시간 검색어 키워드: %s (현재 %s위)" % (keyword, rank)) if rank else
                      ("주제: %s (블로그 주인이 고른 주제. 지금 알아야 할 내용을 한눈에 정리하는 글로.\n"
@@ -1653,6 +1655,36 @@ def drop_namesakes(post):
     return post
 
 
+def fix_event_dates(post, facts):
+    """기사의 '12·3 비상계엄' 을 AI 가 '2026년 12월 3일 비상계엄' 으로 풀어 연도를 틀리는 일이 있다.
+    기사에 'M·D' 로 나온 날짜는 연도를 떼고 기사대로 되돌린다."""
+    events = {(int(a), int(b)) for a, b in re.findall(r"(?<![\d.])(\d{1,2})[·․ㆍ・](\d{1,2})(?![\d%])", facts)
+              if 1 <= int(a) <= 12 and 1 <= int(b) <= 31}
+    n = [0]
+
+    def sub(m):
+        y, mo, d = m.group(1), int(m.group(2)), int(m.group(3))
+        if (mo, d) not in events or re.search(r"%s년\s*0?%d월\s*0?%d일" % (y, mo, d), facts):
+            return m.group(0)
+        n[0] += 1
+        return "%d·%d" % (mo, d)
+
+    def walk(x):
+        if isinstance(x, str):
+            return re.sub(r"(20\d\d)년\s*(\d{1,2})월\s*(\d{1,2})일(?=\s*[가-힣])", sub, x)
+        if isinstance(x, list):
+            return [walk(i) for i in x]
+        if isinstance(x, dict):
+            return {k: walk(v) for k, v in x.items()}
+        return x
+    fixed = walk(post)
+    if n[0]:
+        print("   연도를 잘못 붙인 날짜 %d곳 바로잡음" % n[0])
+    post.clear()
+    post.update(fixed)
+    return post
+
+
 def display_keyword(keyword, short):
     """시그널 검색어가 '…이유와 최신 소식 알려줘' 같은 질문 문장이면
     글 안에서는 짧은 검색어로 바꿔 쓴다(그대로 넣으면 문장이 어색해짐)."""
@@ -1683,6 +1715,7 @@ def generate(keyword, rank, state, now, stamp):
         print("   AI 가 건너뜀(자료가 키워드와 맞지 않음)")
         return None
     drop_namesakes(post)
+    fix_event_dates(post, facts)
     if NAMESAKE_RE.search(post["title"] + (post.get("subtitle") or "")):
         print("   제목이 동명이인 이야기 → 건너뜀")
         return None
