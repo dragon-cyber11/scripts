@@ -665,6 +665,10 @@ RESEARCH_RULES = (
 def research(keyword, now, wide=False):
     """(사실 메모, 출처 목록). Tavily → 네이버 → Gemini 구글 검색 순으로 되는 것을 쓴다."""
     global _grounding_off
+    if not wide:        # 실시간 키워드는 새 기사를 잘 찾는 RSS 부터. 모자랄 때만 유료 한도가 있는 검색을 쓴다.
+        facts, sources = research_news(keyword, now)
+        if sources:
+            return facts, sources
     if os.environ.get("TAVILY_API_KEY", "").strip():
         return research_tavily(keyword, now, wide)
     if os.environ.get("NAVER_CLIENT_ID", "").strip():
@@ -746,7 +750,7 @@ def article_text(url):
         line = re.sub(r"\s+", " ", line).strip()
         # 메뉴·기사 목록은 짧거나 마침표가 없다. 문장으로 끝나는 줄만 남긴다
         if len(line) < 30 or not re.search(r"[다요죠까]\.", line) or line in seen \
-                or re.search(r"무단.{0,6}(전재|복제|배포)|저작권자|기사제보|구독하기|사전 동의|더 자주 볼 수|자동 요약된", line):
+                or re.search(r"무단.{0,6}(전재|복제|배포)|저작권자|기사제보|구독하기|사전 동의|더 자주 볼 수|선호출처|취재 요청|제보하기|자동 요약된", line):
             continue
         seen.add(line)
         out.append(line)
@@ -797,6 +801,60 @@ def on_topic(keyword, title, content, wide=False):
     if hit == len(toks) and len(toks) >= 2:
         return True
     return (toks[0] in head or text.count(toks[0]) >= 2) and hit * 10 >= len(toks) * 6
+
+
+NEWS_RSS_URL = "https://www.bing.com/news/search?format=rss&setlang=ko&cc=KR&mkt=ko-KR&q="
+
+
+def news_rss(keyword, now, days=4):
+    """뉴스 RSS 로 갓 나온 기사를 찾는다: [(날짜, 제목, 주소)]. 열쇠가 필요 없고 새 한국 기사를 잘 찾는다."""
+    from email.utils import parsedate_to_datetime
+    out, seen = [], set()
+    x = http_get(NEWS_RSS_URL + urllib.parse.quote(keyword)).decode("utf-8", "replace")
+    for it in re.findall(r"(?s)<item>(.*?)</item>", x):
+        get = lambda tag: html.unescape(html.unescape((re.search(r"(?s)<%s>(.*?)</%s>" % (tag, tag), it)
+                                                       or ["", ""])[1])).strip()
+        link = get("link")
+        url = (urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get("url") or [link])[0]
+        host = urllib.parse.urlparse(url).netloc
+        if not url.startswith("http") or url in seen or is_profile(url) or host.endswith(("msn.com", "bing.com")):
+            continue
+        try:
+            d = parsedate_to_datetime(get("pubDate"))
+            if (now - d).total_seconds() > days * 86400:
+                continue
+            date = d.astimezone(KST).strftime("%Y-%m-%d %H:%M")
+        except (TypeError, ValueError):
+            continue
+        seen.add(url)
+        out.append((date, get("title"), url))
+    return out
+
+
+def research_news(keyword, now):
+    """RSS 로 찾은 기사 페이지를 직접 읽는다. 서로 다른 언론사 2곳 이상, 1,500자 이상일 때만 쓴다."""
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        found = news_rss(keyword, now)
+        words = keyword.split()
+        if len(found) < 3 and len(words) >= 3:      # 낱말이 많으면 못 찾는 때가 있어 앞 두 낱말로 한 번 더
+            have = {f[2] for f in found}
+            found += [f for f in news_rss(" ".join(words[:2]), now) if f[2] not in have]
+        found = found[:12]
+    except Exception as e:
+        print("   뉴스 RSS 실패: %s" % type(e).__name__)
+        return "NO_INFO", []
+    with ThreadPoolExecutor(6) as ex:
+        texts = list(ex.map(lambda f: article_text(f[2]), found))
+    items = [(d, t, x[:4000], u) for (d, t, u), x in zip(found, texts)
+             if len(x) >= 200 and on_topic(keyword, t, x)]
+    print("   뉴스 RSS: 기사 %d건 중 키워드를 다룬 원문 %d건" % (len(found), len(items)))
+    if len({urllib.parse.urlparse(i[3]).netloc for i in items}) < 2 or sum(len(i[2]) for i in items) < 1500:
+        return "NO_INFO", []
+    items = sorted(items, key=lambda i: -len(i[2]))[:10]
+    for d, t, x, u in items:
+        SOURCE_TITLES[u] = t
+    return "\n\n".join("[%s] %s\n%s" % i[:3] for i in items), [i[3] for i in items]
 
 
 def research_tavily(keyword, now, wide=False):
