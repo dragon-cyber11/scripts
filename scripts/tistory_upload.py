@@ -717,13 +717,16 @@ def edit_posts(blog, jobs, apply_edits, headless=True):
 def _remove_tags(page, hashes):
     """해시(공백·# 제외한 태그 글자)가 맞는 태그의 지우기 버튼을 누른다. 못 지워도 글 고치기는 계속한다."""
     digest = lambda t: hashlib.sha256(re.sub(r"[\s#]+", "", t).encode("utf-8")).hexdigest()[:16]
-    find = r"""() => { const box = document.querySelector('#tagText'); if (!box) return [];
-        let a = box; for (let k = 0; k < 4 && a.parentElement; k++) { a = a.parentElement;
-            if (a.querySelectorAll('button, a.btn_delete, .btn_delete').length) break; }
-        window.__tagBtns = [...a.querySelectorAll('button, .btn_delete')];
+    pick = """document.querySelector('#tagText') || document.querySelector('input[placeholder*="태그"]')"""
+    # 입력칸에서 위로 올라가며 지우기 버튼(또는 delete/del/remove/close 류 이름)이 있는 묶음을 찾는다
+    btn = "button, [class*=del], [class*=Del], [class*=remove], [class*=close]"
+    find = """() => { const box = %s; if (!box) return [];
+        let a = box; for (let k = 0; k < 5 && a.parentElement; k++) { a = a.parentElement;
+            if (a.querySelectorAll('%s').length) break; }
+        window.__tagBtns = [...a.querySelectorAll('%s')];
         return window.__tagBtns.map(b => { const p = b.parentElement.cloneNode(true);
-            p.querySelectorAll('button, .btn_delete, input').forEach(x => x.remove());
-            return p.textContent; }); }"""
+            p.querySelectorAll('%s, input').forEach(x => x.remove());
+            return p.textContent; }); }""" % (pick, btn, btn, btn)
     done = 0
     for _ in range(len(hashes)):
         texts = page.evaluate(find)
@@ -735,12 +738,15 @@ def _remove_tags(page, hashes):
         if len(page.evaluate(find)) < len(texts):
             done += 1
     print("   태그 %d개 중 %d개 지움" % (len(hashes), done))
-    if done < len(hashes):
-        print("   태그 영역: " + page.evaluate(r"""() => { let a = document.querySelector('#tagText'), o = [];
-            for (let k = 0; a && k < 4; k++, a = a.parentElement)
-                o.push(a.tagName + '#' + a.id + '.' + (a.className || '') + ' 버튼' + a.querySelectorAll('button').length
-                       + ' 자식 ' + [...a.children].map(c => c.tagName + '.' + (c.className || '')).slice(0, 4).join(','));
-            return o.join(' | '); }"""))
+    if done < len(hashes):       # 구조만 찍는다(태그 글자는 찍지 않음)
+        print("   태그 영역: " + page.evaluate("""() => { let a = %s, o = [];
+            for (let k = 0; a && k < 5; k++, a = a.parentElement)
+                o.push(a.tagName + '#' + a.id + '.' + (a.getAttribute('class') || '') + ' [' +
+                    [...a.children].map(c => c.tagName + '.' + (c.getAttribute('class') || '')
+                        + '(' + [...c.children].map(d => d.tagName + '.' + (d.getAttribute('class') || '')).slice(0, 4).join(',') + ')')
+                    .slice(0, 5).join(' ') + ']');
+            return o.join(' | ') || '입력칸 없음: ' + [...document.querySelectorAll('input,textarea')]
+                .map(e => e.id + '/' + e.className + '/' + e.placeholder).join(', '); }""" % pick))
 
 
 def _edit_one(page, blog, job, apply_edits):
