@@ -24,7 +24,7 @@ import tistory_autopost as t
 
 # 저작권 없이 공개한(CC0·퍼블릭 도메인) 자료를 주는 곳만 받는다
 IMAGE_HOSTS = ("images.metmuseum.org", "www.artic.edu", "openaccess-cdn.clevelandart.org",
-               "upload.wikimedia.org", "commons.wikimedia.org", "tile.loc.gov", "iiif.wellcomecollection.org", "images.rijksmuseum.nl")
+               "upload.wikimedia.org", "commons.wikimedia.org", "tile.loc.gov", "iiif.wellcomecollection.org", "iiif.micr.io")          # 마지막은 레이크스 미술관
 
 
 def fetch_image(url, path, width=1280, bright=False):
