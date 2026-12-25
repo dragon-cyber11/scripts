@@ -1410,12 +1410,13 @@ def facts_block(facts):
 
 
 def link_list(rows):
-    """rows: [(주소, 제목, 덧붙임)]"""
+    """rows: [(주소, 제목, 덧붙임)]
+    새 창(target=_blank)으로 열지 않는다. 같은 창에서 이동해야 링크를 누를 때 전면광고가 뜰 수 있다."""
     out = "".join(
         '<a href="%s" style="display:block;padding:12px 4px;border-bottom:1px solid #e0e3eb;'
-        'font-size:15px;line-height:1.55;color:%s;text-decoration:none;"%s>'
+        'font-size:15px;line-height:1.55;color:%s;text-decoration:none;">'
         '<span style="color:%s;">›</span>&nbsp; %s%s</a>'
-        % (html.escape(u), TEXT, ' target="_blank" rel="noopener"' if extra else "", ACCENT,
+        % (html.escape(u), TEXT, ACCENT,
            html.escape(t),
            ' <span style="font-size:13px;color:%s;">· %s</span>' % (GRAY, html.escape(extra))
            if extra else "") for u, t, extra in rows)
