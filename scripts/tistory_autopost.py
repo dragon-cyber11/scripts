@@ -1066,7 +1066,7 @@ def write_post(keyword, rank, facts, now, recent_titles=()):
         "5. subtitle: 핵심을 한 줄로 요약한 부제(20~40자).\n"
         "   lead: 글 맨 앞에 놓는 두 문장(합쳐 90~150자). 검색 결과 미리보기에 그대로 나온다.\n"
         "   첫 문장에 short_keyword 를 넣고 '누가 언제 무엇을 했는지' 를 바로 답한다. 둘째 문장은 이유나\n"
-        "   결과를 알려 준다. '알아보겠습니다', '정리했습니다' 같은 안내 문장은 쓰지 않는다.\n"
+        "   결과를 알려 준다. '주시해야 합니다' 같은 훈계나 투자 권유는 쓰지 않는다. '알아보겠습니다', '정리했습니다' 같은 안내 문장은 쓰지 않는다.\n"
         "6. body: 지금 화제가 된 이유를 설명하는 문단 5~8개. 문단마다 3~5문장.\n"
         "   첫 문단은 lead 와 같은 문장을 되풀이하지 말고, 그 일이 어떻게 벌어졌는지부터 자세히 쓴다.\n"
         "   중요한 이름이나 숫자는 **굵게** 표시할 수 있다(문단당 최대 2곳).\n"
@@ -1470,8 +1470,14 @@ def related_posts(keyword, tags, state, limit=4):
            if h.get("ok") and h.get("url") and h.get("title") and h.get("visibility") == "public"]
     same = [h for h in pub if words & {norm_kw(w) for w in
                                        [h.get("keyword", "")] + (h.get("tags") or [])}]
+    # 태그가 똑같지 않아도 제목·태그에 같은 낱말(증시, 반도체, 탄핵…)이 많은 글을 그다음으로
+    parts = {norm_kw(w) for x in [keyword] + list(tags) for w in re.split(r"[\s·/]+", x)
+             if len(norm_kw(w)) >= 2 and w not in GENERIC_WORDS}
+    text = lambda h: norm_kw(" ".join([h.get("title", ""), h.get("keyword", "")] + (h.get("tags") or [])))
+    near = [(sum(1 for w in parts if w in text(h)), h) for h in pub[:300]]
+    near = [h for n, h in sorted((x for x in near if x[0] >= 2), key=lambda x: -x[0])]
     out, seen = [], set()
-    for h in same + pub:
+    for h in same + near + pub:
         if h["url"] not in seen:
             seen.add(h["url"])
             out.append(h)
