@@ -27,6 +27,14 @@ jobs:
           ref: main
       - name: Sync to latest
         run: git fetch origin main && git reset --hard origin/main
+      # 가끔 티스토리에 접속이 안 되는 러너가 걸린다. 설치 전에 확인하고 바로 끝내서 다시 돌리기 쉽게 한다.
+      - name: Can this runner reach the site?
+        run: |
+          for i in 1 2; do
+            curl -sS -m 12 -o /dev/null "https://$TISTORY_BLOG.tistory.com/manage" 2>/dev/null && exit 0
+            sleep 2
+          done
+          echo "이 러너에서는 접속이 안 됨"; exit 1
       - name: Install Playwright
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
