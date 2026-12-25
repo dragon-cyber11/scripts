@@ -16,6 +16,8 @@ for t in 1 2 3 4 5; do
   echo "run $id try $t $c"
   grep -E "완료|실패|글자|카테고리|추가 누른|이름 넣은|태그|로그인|Error|멈춤|관리 화면|접속이 안|사진|한도|이미" "$D/run.log" | cut -c1-900
   [ "$c" = success ] && exit 0
-  grep -qE "접속이 안 됨|SiteUnreachable" "$D/run.log" || exit 1
+  grep -qE "접속이 안 됨|SiteUnreachable" "$D/run.log" && continue
+  sed -n '/글 준비 완료/,/##\[error\]/p' "$D/run.log" | cut -c1-200 | head -150      # 원인을 바로 보게
+  exit 1
 done
 exit 1

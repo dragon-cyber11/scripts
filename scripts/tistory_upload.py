@@ -427,40 +427,64 @@ def _has_category(page, category):
     return any(flat(category) == flat(n).lstrip("-") for n in names)
 
 
+CATEGORY_DUMP_JS = r"""() => {
+    // 공개 로그라 정해 둔 낱말 말고는 글자를 모두 가린다
+    const ok = /카테고리|추가|저장|확인|취소|수정|이동|삭제|변경|사항|입력|이름|주제|선택|설정/g;
+    const root = document.querySelector('#kakaoContent, #mArticle, main') || document.body;
+    const out = [];
+    const walk = (e, d) => {
+        if (out.length > 110 || ['SCRIPT', 'STYLE', 'SVG', 'IFRAME'].includes(e.tagName.toUpperCase())) return;
+        const r = e.getBoundingClientRect(), t = [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join('').trim();
+        if (r.width && r.height && (t || e.children.length === 0 || /INPUT|BUTTON|A|LABEL|FORM|LI/.test(e.tagName)))
+            out.push(' '.repeat(Math.min(d, 12)) + e.tagName.toLowerCase() + '.' + String(e.className).slice(0, 34).replace(/\s+/g, '.')
+                + (e.disabled ? '[꺼짐]' : '') + (e.type ? '(' + e.type + ')' : '') + (t ? ' "' + ((t.match(ok) || ['…']).join('')) + '"' : ''));
+        [...e.children].forEach(c => walk(c, d + 1));
+    };
+    walk(root, 0);
+    return out;
+}"""
+
+
 def make_category(page, blog, name):
     """관리 화면에서 카테고리를 하나 더한다. 이미 있는 카테고리는 건드리지 않는다."""
     _goto(page, "https://%s.tistory.com/manage/category" % blog)
     time.sleep(3)
-    show = lambda: page.evaluate(r"""() => [...document.querySelectorAll('button, a[role=button], input, .btn_g, [class*=btn]')]
-        .filter(e => e.offsetParent !== null).map(e => e.tagName.toLowerCase() + '.' + String(e.className).slice(0, 40)
-        + ':' + ((e.innerText || e.placeholder || '').match(/카테고리|추가|저장|확인|취소|수정|이동|삭제|변경|입력|이름|주제/g) || [e.type || '…'])
-          .join('')).slice(0, 60)""")      # 공개 로그라 정해 둔 낱말만 찍는다
-    add = page.get_by_text(re.compile(r"^\s*카테고리\s*추가\s*$"))
-    if not add.count():
-        print("[카테고리 화면] %s" % " / ".join(show()))
-        raise RuntimeError("카테고리 추가 단추를 못 찾음")
-    before = page.locator("input[type=text]:visible, input:not([type]):visible").count()
-    add.last.click()
-    time.sleep(1.5)
-    boxes = page.locator("input[type=text]:visible, input:not([type]):visible")
-    if boxes.count() <= before:
-        print("[추가 누른 뒤] %s" % " / ".join(show()))
-        raise RuntimeError("카테고리 이름 칸이 안 나옴")
-    boxes.last.fill(name)
-    time.sleep(0.5)
-    ok = page.get_by_text(re.compile(r"^\s*확인\s*$"))
-    if ok.count():
-        ok.last.click()
-    else:
-        boxes.last.press("Enter")
-    time.sleep(1.5)
-    save = page.get_by_text(re.compile(r"^\s*변경\s*사항\s*저장\s*$"))
-    if not save.count():
-        print("[이름 넣은 뒤] %s" % " / ".join(show()))
-        raise RuntimeError("변경사항 저장 단추를 못 찾음")
-    save.last.click()
-    time.sleep(3)
-    print("카테고리 저장 누름")
+    step = "처음"
+
+    def press(pattern, what):
+        """보이고 켜져 있는 것 가운데 하나를 누른다."""
+        found = page.get_by_text(re.compile(pattern))
+        for i in reversed(range(found.count())):
+            one = found.nth(i)
+            if one.is_visible() and one.is_enabled() and not re.search(
+                    r"btn_off|disabled", one.evaluate("e => (e.closest('button,a') || e).className + ''")):
+                one.click(timeout=8000)
+                time.sleep(1.5)
+                return
+        raise RuntimeError("%s 단추를 못 찾음" % what)
+
+    try:
+        step = "추가"
+        boxes = page.locator("input[type=text]:visible, input:not([type]):visible")
+        before = boxes.count()
+        press(r"^\s*카테고리\s*추가\s*$", "카테고리 추가")
+        if boxes.count() <= before:
+            raise RuntimeError("이름 칸이 안 나옴")
+        step = "이름"
+        boxes.last.click(timeout=8000)
+        page.keyboard.type(name, delay=40)      # 직접 쳐야 화면이 바뀐 것을 알아챈다
+        time.sleep(0.7)
+        step = "확인"
+        press(r"^\s*확인\s*$", "확인")
+        step = "저장"
+        press(r"^\s*변경\s*사항\s*저장\s*$", "변경사항 저장")
+        time.sleep(3)
+        print("카테고리 저장 누름")
+    except Exception as e:
+        print("[카테고리 화면, '%s' 단계에서 막힘: %s]" % (step, type(e).__name__))
+        for line in page.evaluate(CATEGORY_DUMP_JS):
+            print("  " + line)
+        raise
 
 
 def _set_tags(page, tags):
