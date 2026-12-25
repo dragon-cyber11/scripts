@@ -458,24 +458,38 @@ def make_category(page, blog, name):
             one = found.nth(i)
             if one.is_visible() and one.is_enabled() and not re.search(
                     r"btn_off|disabled", one.evaluate("e => (e.closest('button,a') || e).className + ''")):
-                one.click(timeout=8000)
+                one.click(timeout=8000, force=True)     # 글자 위에 투명한 단추가 덮여 있다
                 time.sleep(1.5)
                 return
         raise RuntimeError("%s 단추를 못 찾음" % what)
 
     try:
         step = "추가"
-        boxes = page.locator("input[type=text]:visible, input:not([type]):visible")
-        before = boxes.count()
+        page.evaluate("() => document.querySelectorAll('input').forEach(e => e.dataset.old = '1')")
         press(r"^\s*카테고리\s*추가\s*$", "카테고리 추가")
-        if boxes.count() <= before:
+        # 화면 아래 설정에도 글자 칸이 있어서, 새로 생긴 칸만 고른다
+        box = page.locator("input:not([data-old]):not([type=button]):not([type=checkbox])"
+                           ":not([type=radio]):not([type=hidden]):visible")
+        if not box.count():
             raise RuntimeError("이름 칸이 안 나옴")
         step = "이름"
-        boxes.last.click(timeout=8000)
+        box.first.click(timeout=8000)
         page.keyboard.type(name, delay=40)      # 직접 쳐야 화면이 바뀐 것을 알아챈다
         time.sleep(0.7)
         step = "확인"
-        press(r"^\s*확인\s*$", "확인")
+        near = box.first.evaluate(r"""e => {
+            for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) {
+                const t = [...p.querySelectorAll('button, a, label, input[type=button], input[type=submit]')]
+                    .find(x => /^\s*확인\s*$/.test(x.innerText || x.value || ''));
+                if (t) { t.dataset.okay = '1'; return true; }
+            }
+            return false;
+        }""")
+        if near:
+            page.locator("[data-okay]").first.click(timeout=8000, force=True)
+        else:
+            page.keyboard.press("Enter")
+        time.sleep(1.5)
         step = "저장"
         press(r"^\s*변경\s*사항\s*저장\s*$", "변경사항 저장")
         time.sleep(3)
