@@ -24,7 +24,7 @@ import tistory_autopost as t
 
 # 저작권 없이 공개한(CC0·퍼블릭 도메인) 자료를 주는 곳만 받는다
 IMAGE_HOSTS = ("images.metmuseum.org", "www.artic.edu", "openaccess-cdn.clevelandart.org",
-               "upload.wikimedia.org", "tile.loc.gov", "iiif.wellcomecollection.org", "images.rijksmuseum.nl")
+               "upload.wikimedia.org", "commons.wikimedia.org", "tile.loc.gov", "iiif.wellcomecollection.org", "images.rijksmuseum.nl")
 
 
 def fetch_image(url, path, width=1280, bright=False):
@@ -178,8 +178,19 @@ def build(job, now, related=()):
 def prepare_images(job, out):
     os.makedirs(out, exist_ok=True)
     paths = {}
-    for k, im in job["images"].items():
-        paths[k] = fetch_image(im["url"], os.path.join(out, "%s.jpg" % k.lower()), bright=bool(im.get("lift")))
+    bad = 0
+    for i, (k, im) in enumerate(job["images"].items(), 1):
+        urls = im["url"] if isinstance(im["url"], list) else [im["url"]]
+        for u in urls:      # 앞 주소가 막히면 다음 주소
+            try:
+                paths[k] = fetch_image(u, os.path.join(out, "%s.jpg" % k.lower()), bright=bool(im.get("lift")))
+                break
+            except Exception as e:
+                print("사진 %d 못 받음 (%s): %s" % (i, urllib.parse.urlparse(u).netloc, str(e)[:60]))
+        else:
+            bad += 1
+    if bad:
+        raise RuntimeError("사진 %d장을 못 받아 올리지 않음" % bad)
     c = job["cover"]
     paths["IMG_COVER"] = make_cover(os.path.join(out, "cover.jpg"), paths[c["img"]], c["text"],
                                     job.get("label") or job["category"])
