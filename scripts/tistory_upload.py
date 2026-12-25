@@ -717,6 +717,12 @@ def edit_posts(blog, jobs, apply_edits, headless=True):
 def _remove_tags(page, hashes):
     """해시(공백·# 제외한 태그 글자)가 맞는 태그의 지우기 버튼을 누른다. 못 지워도 글 고치기는 계속한다."""
     digest = lambda t: hashlib.sha256(re.sub(r"[\s#]+", "", t).encode("utf-8")).hexdigest()[:16]
+    try:                        # 태그 칸은 편집기보다 늦게 생긴다
+        page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+        page.wait_for_selector('#tagText, input[placeholder*="태그"]', state="attached", timeout=30000)
+        time.sleep(2)
+    except Exception:
+        pass
     pick = """document.querySelector('#tagText') || document.querySelector('input[placeholder*="태그"]')"""
     # 입력칸에서 위로 올라가며 지우기 버튼(또는 delete/del/remove/close 류 이름)이 있는 묶음을 찾는다
     btn = "button, [class*=del], [class*=Del], [class*=remove], [class*=close]"
