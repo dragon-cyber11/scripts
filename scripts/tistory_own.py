@@ -103,8 +103,8 @@ def figure(key, im):
     story = "".join('<div style="margin-top:6px;">%s</div>' % t.inline(x) for x in
                     ([im["story"]] if isinstance(im.get("story"), str) else im.get("story") or []))
     out.append('<div style="margin:-6px 0 28px;padding:14px 16px;background:#f6f7f4;border-radius:10px;'
-               'font-size:15px;line-height:1.75;color:%s;%s"><b style="color:%s;">그림 속 이야기</b> '
-               '<b>%s</b>%s<div style="margin-top:8px;font-size:13px;color:#888;">%s</div></div>'
+               'font-size:15px;line-height:1.75;color:%s;%s"><div style="font-size:13px;"><b><span style="color:%s;">그림 속 이야기</span></b></div>'
+               '<div style="font-size:16px;"><b>%s</b></div>%s<div style="margin-top:8px;font-size:13px;color:#888;">%s</div></div>'
                % (t.TEXT, t.KEEP, t.ACCENT, e(im["title"]), story, e(im["credit"])))
     return out
 

@@ -1528,7 +1528,7 @@ def summary_box(items):
     rows = "".join('<div style="margin-top:7px;padding-left:22px;text-indent:-22px;">✔&nbsp; %s</div>'
                    % inline(x) for x in items)
     return ('<div style="margin:18px 0;padding:16px 18px;background:#e9f5f4;border-radius:12px;'
-            'font-size:16px;line-height:1.65;color:%s;%s"><b style="color:%s;">핵심 요약</b>%s</div>'
+            'font-size:16px;line-height:1.65;color:%s;%s"><b><span style="color:%s;">핵심 요약</span></b>%s</div>'
             % (INK, KEEP, ACCENT, rows))
 
 
@@ -1568,14 +1568,14 @@ def timeline_block(rows):
     return ('<div style="margin:0 0 20px;padding:2px 0 2px 16px;border-left:3px solid %s;">%s</div>'
             % (ACCENT, "".join(
                 '<div style="margin:0 0 12px;font-size:16px;line-height:1.65;color:%s;%s">'
-                '<b style="color:%s;">%s</b><br>%s</div>'
+                '<b><span style="color:%s;">%s</span></b><br>%s</div>'
                 % (TEXT, KEEP, ACCENT, html.escape(f["date"].strip()), inline(f["event"].strip()))
                 for f in rows)))
 
 
 def terms_block(rows):
     return "".join('<p data-ke-size="size16" style="margin:0 0 12px;font-size:16px;line-height:1.75;color:%s;%s">'
-                   '<b style="color:%s;">%s</b>: %s</p>'
+                   '<b><span style="color:%s;">%s</span></b>: %s</p>'
                    % (TEXT, KEEP, INK, html.escape(f["term"].strip()), inline(f["desc"].strip())) for f in rows)
 
 
