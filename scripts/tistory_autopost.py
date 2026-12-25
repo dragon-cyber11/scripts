@@ -1642,6 +1642,10 @@ def main():
         try:
             tistory_upload.keepalive(BLOG)
             state["touch"] = now.timestamp()
+        except tistory_upload.SiteUnreachable as e:
+            # 이번 러너에서만 접속이 안 되는 경우. touch 를 남기지 않아 다음 실행이 바로 다시 한다.
+            print("로그인 유지 건너뜀(접속 안 됨): %s" % e)
+            return
         except tistory_upload.LoginExpired as e:
             state["history"].append({"date": now.strftime("%Y-%m-%d"), "ts": now.timestamp(),
                                      "keyword": "", "ok": False, "error": "login",
