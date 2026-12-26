@@ -4,10 +4,11 @@
 로그에 찍히므로 GITHUB_EVENT_PATH 파일에서 읽는다.
 
 작업표:
-  keyword, title, category, label, tags[], lead, cover{img, text}, summary[], facts[{label,value}],
+  keyword, title, category, label, tags[], lead, cover{img 또는 url+crop, text}, summary[], facts[{label,value}],
   sections[{h, items[]}]   items: "문단" | {"h3"} | {"img": 키} | {"quote","by"} | {"list": []}
                                   | {"table": [[머리],[줄]...]} | {"note": "강조 상자"}
-  images{키: {url, alt, title, story, credit, lift(어두운 그림 밝게)}}, timeline[], terms[], faq[], refs[{title,url,by}]
+  images{키: {url, alt, title, story, credit, lift(어두운 그림 밝게),
+               crop[왼쪽,위,오른쪽,아래 0~1], line(흐린 옛 선그림을 또렷하게)}}, timeline[], terms[], faq[], refs[{title,url,by}]
 사용: python3 tistory_own.py [preview 작업표.json 출력폴더]
 """
 import html
@@ -27,8 +28,8 @@ IMAGE_HOSTS = ("images.metmuseum.org", "www.artic.edu", "openaccess-cdn.clevelan
                "upload.wikimedia.org", "commons.wikimedia.org", "tile.loc.gov", "iiif.wellcomecollection.org", "iiif.micr.io")          # 마지막은 레이크스 미술관
 
 
-def fetch_image(url, path, width=1280, bright=False):
-    from PIL import Image, ImageCms
+def fetch_image(url, path, width=1280, bright=False, crop=None, line=False):
+    from PIL import Image, ImageChops, ImageCms, ImageFilter, ImageOps
     host = urllib.parse.urlparse(url).netloc
     if host not in IMAGE_HOSTS:
         raise ValueError("허용하지 않은 사진 주소")
@@ -37,7 +38,8 @@ def fetch_image(url, path, width=1280, bright=False):
     with urllib.request.urlopen(req, timeout=90) as r:
         im = Image.open(io.BytesIO(r.read()))
         icc = im.info.get("icc_profile")
-        im.draft("RGB", (width * 2, width * 2))
+        if not crop:
+            im.draft("RGB", (width * 2, width * 2))
         im = im.convert("RGB")
         if icc:         # 미술관 원본은 색 공간이 달라 그냥 저장하면 어둡게 보인다
             try:
@@ -45,6 +47,16 @@ def fetch_image(url, path, width=1280, bright=False):
                                                ImageCms.createProfile("sRGB"), outputMode="RGB")
             except Exception as e:
                 print("색 변환 건너뜀: %s" % type(e).__name__)
+    if crop:
+        im = im.crop((round(im.width * crop[0]), round(im.height * crop[1]),
+                      round(im.width * crop[2]), round(im.height * crop[3])))
+    if line:            # 누렇게 바랜 종이의 가는 선: 명암을 벌리고 종이색을 다시 입힌다
+        g = im.convert("L")
+        small = g.resize((g.width // 8, g.height // 8)).filter(ImageFilter.MaxFilter(9))
+        paper = small.filter(ImageFilter.GaussianBlur(12)).resize(g.size)
+        g = ImageChops.invert(ImageChops.subtract(paper, g))        # 종이의 얼룩과 그늘을 걷어 낸다
+        g = ImageOps.autocontrast(g.filter(ImageFilter.MinFilter(3)), cutoff=(1.5, 30))
+        im = ImageOps.colorize(g, (34, 28, 22), (250, 244, 230))
     if im.width > width or im.height > 1500:
         im.thumbnail((width, 1500), Image.LANCZOS)
     if bright:
@@ -183,7 +195,8 @@ def prepare_images(job, out):
         urls = im["url"] if isinstance(im["url"], list) else [im["url"]]
         for u in urls:      # 앞 주소가 막히면 다음 주소
             try:
-                paths[k] = fetch_image(u, os.path.join(out, "%s.jpg" % k.lower()), bright=bool(im.get("lift")))
+                paths[k] = fetch_image(u, os.path.join(out, "%s.jpg" % k.lower()), bright=bool(im.get("lift")),
+                                       crop=im.get("crop"), line=bool(im.get("line")))
                 break
             except Exception as e:
                 print("사진 %d 못 받음 (%s): %s" % (i, urllib.parse.urlparse(u).netloc, str(e)[:60]))
@@ -192,7 +205,9 @@ def prepare_images(job, out):
     if bad:
         raise RuntimeError("사진 %d장을 못 받아 올리지 않음" % bad)
     c = job["cover"]
-    paths["IMG_COVER"] = make_cover(os.path.join(out, "cover.jpg"), paths[c["img"]], c["text"],
+    hero = (fetch_image(c["url"], os.path.join(out, "hero.jpg"), width=1400, crop=c.get("crop"))
+            if c.get("url") else paths[c["img"]])
+    paths["IMG_COVER"] = make_cover(os.path.join(out, "cover.jpg"), hero, c["text"],
                                     job.get("label") or job["category"])
     alts = {k: im["alt"] for k, im in job["images"].items()}
     alts["IMG_COVER"] = job["title"]
