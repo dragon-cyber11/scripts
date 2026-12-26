@@ -797,7 +797,7 @@ def keepalive(blog, headless=True):
             browser.close()
 
 
-def edit_posts(blog, jobs, apply_edits, headless=True):
+def edit_posts(blog, jobs, apply_edits, apply_swaps=None, headless=True):
     """이미 올라간 글을 열어 고치고 다시 저장한다(작업표 설명은 tistory_fix.py). 실패한 개수를 돌려준다.
     로그에는 글 번호 대신 순번만 찍는다."""
     from playwright.sync_api import sync_playwright
@@ -821,7 +821,7 @@ def edit_posts(blog, jobs, apply_edits, headless=True):
             _ensure_login(ctx, page, "https://%s.tistory.com/manage" % blog, state)
             for i, job in enumerate(jobs, 1):
                 try:
-                    _edit_one(page, blog, job, apply_edits)
+                    _edit_one(page, blog, job, apply_edits, apply_swaps)
                     print("%d/%d 완료%s" % (i, len(jobs), " (비공개)" if job.get("private") else ""))
                 except Exception as e:
                     bad += 1
@@ -880,7 +880,7 @@ def _remove_tags(page, hashes):
                 .map(e => e.tagName + '#' + e.id + '.' + (e.getAttribute('class') || '')).slice(0, 25).join(', '); }""" % pick))
 
 
-def _edit_one(page, blog, job, apply_edits):
+def _edit_one(page, blog, job, apply_edits, apply_swaps=None):
     _goto(page, "https://%s.tistory.com/manage/newpost/%d?type=post&returnURL=ENTRY" % (blog, int(job["id"])))
     page.wait_for_selector("#post-title-inp", timeout=30000)
     # 기존 글이 편집기에 다 불러와질 때까지
@@ -894,10 +894,13 @@ def _edit_one(page, blog, job, apply_edits):
     else:
         raise RuntimeError("기존 글을 불러오지 못함")
     count = lambda s: len(IMG_TOKEN_RE.findall(s)) + len(re.findall(r"<img", s))
-    if job.get("del") or job.get("cut"):
+    if job.get("del") or job.get("cut") or job.get("swap"):
         new, missing = apply_edits(src, job.get("del") or [], job.get("cut") or [])
+        if job.get("swap"):
+            new, left = apply_swaps(new, job["swap"])
+            missing += left
         if missing:
-            raise RuntimeError("지울 곳 %d개를 못 찾아 건드리지 않음" % missing)
+            raise RuntimeError("고칠 곳 %d개를 못 찾아 건드리지 않음" % missing)
         if count(new) != count(src) or len(_plain(new)) < 400:
             raise RuntimeError("고친 결과가 이상해서 건드리지 않음")
         page.evaluate("""v => { const ed = tinymce.activeEditor;
