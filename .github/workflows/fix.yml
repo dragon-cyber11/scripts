@@ -38,8 +38,8 @@ jobs:
       - name: Install Playwright
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
-          python3 -m pip install --quiet --break-system-packages playwright cryptography \
-            || python3 -m pip install --quiet playwright cryptography
+          python3 -m pip install --quiet --break-system-packages playwright cryptography pillow \
+            || python3 -m pip install --quiet playwright cryptography pillow
           python3 -m playwright install --with-deps chromium || python3 -m playwright install chromium
       - name: Fix posts
         env:
